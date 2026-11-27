@@ -1,0 +1,2460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Color Islands — 7x7 Grid Strategy</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Outfit', sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    h1, h2, h3, .font-display {
+      font-family: 'Fredoka', sans-serif;
+    }
+    @keyframes popIn {
+      0% { transform: scale(0.94); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .animate-pop {
+      animation: popIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    .thin-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .thin-scroll::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.35);
+      border-radius: 9999px;
+    }
+    .thin-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.5);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen flex flex-col items-center overflow-hidden bg-slate-950 text-white">
+
+  <!-- TOP HUD BAR -->
+  <header class="w-full h-14 px-4 bg-slate-900/85 backdrop-blur-md border-b border-white/15 flex items-center justify-between shrink-0 z-20 shadow-lg">
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 via-teal-500 to-indigo-600 flex items-center justify-center shadow-md font-display font-bold text-lg">
+        7²
+      </div>
+      <div>
+        <h1 class="text-base font-bold tracking-wide leading-none text-white">COLOR ISLANDS</h1>
+        <span id="themeBadge" class="text-xs font-semibold text-sky-300 tracking-wide">World: Space</span>
+      </div>
+    </div>
+
+    <!-- CENTER STATUS: OPPONENT / DIFFICULTY, GOAL / LIVE SCORE, TIMER & GRID PROGRESS -->
+    <div class="flex items-center gap-3">
+      <!-- 1P CPU Difficulty Dropdown -->
+      <div id="hudCpuWrap" class="flex items-center gap-1.5 bg-slate-800/90 border border-white/15 px-3 py-1.5 rounded-xl">
+        <label for="hudDifficultySelect" class="text-xs uppercase tracking-wider font-bold text-slate-300">CPU</label>
+        <select id="hudDifficultySelect" class="bg-slate-950 text-amber-300 font-display font-bold text-xs px-2 py-1 rounded-lg border border-white/15 focus:outline-none cursor-pointer">
+          <option value="casual">Casual (Random)</option>
+          <option value="easy">Easy (Edge Seeker)</option>
+          <option value="medium" selected>Medium (50% Greedy)</option>
+          <option value="hard">Hard (1-Ply Greedy)</option>
+          <option value="expert">Expert (3-Tile Lookahead)</option>
+          <option value="master">Master (Rollouts)</option>
+        </select>
+      </div>
+
+      <!-- 2P Room Pill -->
+      <div id="hudLanWrap" class="hidden flex items-center gap-2 bg-teal-950/90 border border-teal-400/40 px-3 py-1.5 rounded-xl">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span id="hudRoomLabel" class="font-display font-bold text-xs text-teal-200 tracking-wider">2P ROOM • ----</span>
+      </div>
+
+      <!-- Target Score (1P) OR Live Opponent Progress (2P) -->
+      <div class="flex items-center gap-2 bg-indigo-950/90 border border-indigo-400/35 px-3 py-1.5 rounded-xl shadow-inner">
+        <span id="targetLabel" class="text-xs uppercase tracking-wider font-bold text-indigo-300">Goal</span>
+        <span id="targetScoreText" class="font-display font-bold text-sm text-amber-300">CPU Sim...</span>
+      </div>
+
+      <!-- 5-Second Shot Clock -->
+      <div class="flex items-center gap-2 bg-slate-800/90 border border-white/10 px-3 py-1.5 rounded-xl shadow-inner">
+        <span class="text-xs uppercase tracking-wider font-bold text-slate-300">Timer</span>
+        <div class="w-24 h-3 bg-slate-950 rounded-full overflow-hidden border border-white/10">
+          <div id="timerBar" class="h-full bg-emerald-400 transition-all duration-75" style="width: 100%;"></div>
+        </div>
+        <span id="timerText" class="font-display font-bold text-sm w-10 text-right text-emerald-300">5.0s</span>
+      </div>
+
+      <!-- Tiles Placed Counter -->
+      <div class="flex items-center gap-1.5 bg-slate-800/90 border border-white/10 px-3 py-1.5 rounded-xl">
+        <span class="text-xs uppercase tracking-wider font-bold text-slate-300">Grid</span>
+        <span id="progressText" class="font-display font-bold text-sm text-amber-300">0 / 49</span>
+      </div>
+    </div>
+
+    <!-- RIGHT CONTROLS -->
+    <div class="flex items-center gap-2">
+      <button id="btnModeLobby" class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 font-semibold text-xs transition cursor-pointer">
+        1P / 2P Lobby
+      </button>
+      <button id="btnRules" class="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 font-semibold text-xs transition cursor-pointer">
+        Island Rules
+      </button>
+      <button id="btnSound" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-semibold text-xs transition cursor-pointer" title="Toggle Sound">
+        SFX: ON
+      </button>
+      <button id="btnNewGame" class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md transition cursor-pointer">
+        New Board
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN GAME CANVAS CONTAINER -->
+  <main class="relative flex-1 w-full flex items-center justify-center overflow-hidden">
+    <canvas id="gameCanvas" class="block w-full h-full"></canvas>
+
+    <!-- CPU / NETWORK STATUS PILL -->
+    <div id="cpuBanner" class="hidden absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-3 px-4 py-1.5 rounded-full bg-slate-900/90 border border-amber-400/50 shadow-xl z-20">
+      <span class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
+      <span id="cpuBannerText" class="font-display font-bold text-sm text-amber-200 tracking-wide">CPU Benchmark Run...</span>
+      <button id="btnSkipSim" class="px-2.5 py-0.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition cursor-pointer">
+        Skip
+      </button>
+    </div>
+
+    <!-- CPU SCORE REVEAL CARD (1P Mode Pause before Player's turn) -->
+    <div id="cpuResultCard" class="hidden absolute inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center z-20 p-4">
+      <div class="bg-slate-900/95 border-2 border-amber-400/60 rounded-2xl max-w-md w-full p-6 shadow-2xl animate-pop text-center">
+        <div id="cpuResultTierLabel" class="text-xs uppercase tracking-widest font-bold text-amber-300 mb-1">
+          Medium • Tier 3: Epsilon-Greedy
+        </div>
+        <h2 class="text-3xl font-bold text-white mb-1">
+          CPU Islands: <span id="cpuResultScore" class="text-amber-400">0</span> pts
+        </h2>
+        <p class="text-slate-300 text-sm mb-4">
+          Now you get the <strong class="text-white">exact same tile queue</strong>. Keep matching colors apart so every tile stays an isolated island!
+        </p>
+        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-4">
+          <div id="cpuCardProgress" class="h-full bg-amber-400 transition-all duration-75" style="width: 100%;"></div>
+        </div>
+        <button id="btnStartPlayerTurn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-display font-bold text-base shadow-lg transition cursor-pointer">
+          Start My Turn Now
+        </button>
+      </div>
+    </div>
+
+    <!-- SIDE-BY-SIDE END-OF-GAME SCORE SUMMARY PANEL (Docked beside the 7x7 Grid) -->
+    <aside id="scorePanel" class="hidden absolute z-20 flex flex-col bg-slate-900/92 backdrop-blur-md border-2 border-amber-400/45 rounded-2xl p-4 shadow-2xl animate-pop">
+      <div class="text-center shrink-0 pb-3 border-b border-white/10">
+        <div id="outcomeBadge" class="inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-emerald-400/15 text-emerald-300 border border-emerald-400/30 mb-1.5">
+          You Beat the CPU!
+        </div>
+        <h2 class="text-2xl font-bold text-white leading-tight">
+          Your Islands: <span id="finalScoreValue" class="text-emerald-400">0</span> pts
+        </h2>
+        <p id="targetComparisonText" class="text-xs font-semibold text-amber-300 mt-0.5">
+          CPU Benchmark: 0 pts
+        </p>
+        <p id="islandStatsSubtext" class="text-[11px] text-slate-400 mt-1">
+          Hover or click a color row to highlight its <strong class="text-emerald-300">+1</strong> islands
+        </p>
+      </div>
+
+      <div id="scoreBreakdownList" class="thin-scroll flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1 my-3">
+        <!-- Populated dynamically -->
+      </div>
+
+      <div class="shrink-0 flex gap-2 pt-1">
+        <button id="btnClearHighlight" class="hidden px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-display font-bold text-sm transition cursor-pointer">
+          Show All
+        </button>
+        <button id="btnPlayAgain" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-display font-bold text-base shadow-lg transition cursor-pointer">
+          Play Again
+        </button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- START / LOBBY MODAL (1P VS CPU OR 2P RACE) -->
+  <div id="startModal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-md flex items-center justify-center z-30 p-4">
+    <div class="bg-slate-900 border-2 border-white/15 rounded-2xl max-w-2xl w-full p-6 shadow-2xl animate-pop text-center">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-400/15 border border-emerald-400/30 text-emerald-300 text-xs font-bold uppercase tracking-wider mb-2">
+        7×7 Color Islands
+      </div>
+      <h2 class="text-3xl font-bold text-white mb-3">Select Game Mode</h2>
+
+      <!-- MODE TABS -->
+      <div class="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-xl border border-white/10 mb-4">
+        <button id="tabMode1P" type="button" class="py-2 rounded-lg bg-emerald-400 text-slate-950 font-display font-bold text-sm transition cursor-pointer">
+          1 Player vs. CPU
+        </button>
+        <button id="tabMode2P" type="button" class="py-2 rounded-lg text-slate-300 hover:text-white font-display font-bold text-sm transition cursor-pointer">
+          2 Players (Room Code Race)
+        </button>
+      </div>
+
+      <!-- PANEL A: 1-PLAYER VS CPU -->
+      <div id="panelMode1P">
+        <p class="text-slate-300 text-xs leading-relaxed mb-3 max-w-xl mx-auto">
+          Score <strong class="text-emerald-300">1 point per island</strong>—any tile with <strong class="text-white">zero neighbors of the same color</strong> (up, down, left, right). Beat the CPU using the exact same 49-tile queue with <strong class="text-rose-300">5 seconds</strong> per move!
+        </p>
+
+        <div class="bg-slate-950/75 border border-white/10 rounded-xl p-3.5 mb-4 text-left">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs uppercase tracking-wider font-bold text-slate-400">Select Computer Difficulty</span>
+            <span id="selectedTierBadge" class="text-xs font-bold text-teal-300">Tier 3: Epsilon-Greedy (50%)</span>
+          </div>
+          <div id="difficultyButtons" class="grid grid-cols-3 gap-2 mb-2.5">
+            <!-- Populated dynamically -->
+          </div>
+          <p id="selectedDifficultyDesc" class="text-xs text-slate-300 bg-slate-900/90 px-3 py-2 rounded-lg border border-white/5">
+            Flips a coin each turn — 50% random placement, 50% 1-ply greedy island preservation.
+          </p>
+        </div>
+
+        <button id="btnStartGame" class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-display font-bold text-lg shadow-lg transition cursor-pointer">
+          Run CPU Benchmark & Play
+        </button>
+      </div>
+
+      <!-- PANEL B: 2-PLAYER RACE (SECURE WEBSOCKET RELAY) -->
+      <div id="panelMode2P" class="hidden">
+        <p class="text-slate-300 text-xs leading-relaxed mb-4 max-w-xl mx-auto">
+          Both players receive the <strong class="text-emerald-300">exact same 49-tile queue</strong> and race simultaneously on their own 7×7 boards with a <strong class="text-rose-300">5-second</strong> shot clock. Most isolated islands (<strong class="text-white">1 pt each</strong>) wins!
+        </p>
+
+        <div class="grid grid-cols-2 gap-3 mb-4 text-left">
+          <!-- HOST CARD -->
+          <div class="bg-slate-950/80 border border-white/10 rounded-xl p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-xs uppercase tracking-wider font-bold text-amber-300 mb-1">1. Host a Match</div>
+              <p class="text-xs text-slate-400 mb-3">
+                Generate a 4-character room code for Player 2 to join.
+              </p>
+              <div id="hostCodeBox" class="hidden mb-3 p-2.5 rounded-xl bg-slate-900 border border-amber-400/40 text-center">
+                <div class="text-[11px] uppercase tracking-widest text-slate-400">Room Code</div>
+                <div id="hostRoomCodeDisplay" class="font-display font-bold text-3xl tracking-widest text-amber-300">----</div>
+              </div>
+            </div>
+            <button id="btnHostLan" type="button" class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-sm shadow-md transition cursor-pointer">
+              Create Room
+            </button>
+          </div>
+
+          <!-- JOIN CARD -->
+          <div class="bg-slate-950/80 border border-white/10 rounded-xl p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-xs uppercase tracking-wider font-bold text-teal-300 mb-1">2. Join a Match</div>
+              <p class="text-xs text-slate-400 mb-3">
+                Enter the 4-character code shown on the Host's screen.
+              </p>
+              <input
+                id="inputJoinCode"
+                type="text"
+                maxlength="4"
+                placeholder="CODE"
+                class="w-full mb-3 px-3 py-2 rounded-xl bg-slate-900 border border-white/20 text-center font-display font-bold text-2xl tracking-widest uppercase text-white placeholder-slate-600 focus:outline-none focus:border-teal-400"
+              />
+            </div>
+            <button id="btnJoinLan" type="button" class="w-full py-2.5 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 font-display font-bold text-sm shadow-md transition cursor-pointer">
+              Join Room
+            </button>
+          </div>
+        </div>
+
+        <div id="lanStatusBox" class="px-3.5 py-2.5 rounded-xl bg-slate-950/90 border border-white/10 text-xs font-semibold text-slate-300">
+          Ready — Host a room on one device and join from another.
+        </div>
+      </div>
+
+      <!-- COMPACT SCORING REFERENCE -->
+      <div class="grid grid-cols-3 gap-2 text-left text-xs bg-slate-950/70 p-3 rounded-xl border border-white/10 mt-4">
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Isolated Island</span>
+          <span class="font-display font-bold text-emerald-400">1 pt each</span>
+        </div>
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Same-Color Touch</span>
+          <span class="font-display font-bold text-rose-400">0 pts (Both)</span>
+        </div>
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Neighbor Check</span>
+          <span class="font-display font-bold text-sky-300">Up/Down/L/R</span>
+        </div>
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Diagonal Touch</span>
+          <span class="font-display font-bold text-amber-300">Safe (+1 pt)</span>
+        </div>
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Perfect Board</span>
+          <span class="font-display font-bold text-amber-300">49 pts max</span>
+        </div>
+        <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+          <span class="text-slate-200 font-semibold">Move Timer</span>
+          <span class="font-display font-bold text-slate-300">5.0s / tile</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ISLAND SCORING RULES MODAL -->
+  <div id="rulesModal" class="hidden fixed inset-0 bg-slate-950/75 backdrop-blur-md flex items-center justify-center z-40 p-4">
+    <div class="bg-slate-900 border-2 border-white/15 rounded-2xl max-w-lg w-full p-6 shadow-2xl animate-pop">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-2xl font-bold text-white">Color Island Scoring Rules</h2>
+        <button id="btnCloseRules" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer">✕</button>
+      </div>
+      <p class="text-xs text-slate-300 mb-4">
+        Every square on your 7×7 grid is evaluated by its <strong class="text-white">4 orthogonal neighbors</strong> (up, down, left, and right). Keep matching colors separated to maximize your island count!
+      </p>
+      <div class="space-y-2 text-sm mb-5">
+        <div class="p-3 rounded-xl bg-slate-950/80 border border-white/10 flex justify-between items-center">
+          <div>
+            <div class="font-bold text-emerald-300">Isolated Island Square</div>
+            <div class="text-xs text-slate-400">Zero up/down/left/right neighbors share its color</div>
+          </div>
+          <span class="font-display font-bold text-base text-emerald-400">+1 pt</span>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/80 border border-white/10 flex justify-between items-center">
+          <div>
+            <div class="font-bold text-rose-300">Connected Same-Color Tiles</div>
+            <div class="text-xs text-slate-400">Touching a matching color orthogonally cancels both tiles</div>
+          </div>
+          <span class="font-display font-bold text-base text-rose-400">0 pts</span>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/80 border border-white/10 flex justify-between items-center">
+          <div>
+            <div class="font-bold text-amber-300">Diagonal Corners</div>
+            <div class="text-xs text-slate-400">Matching colors touching only at a corner are still islands</div>
+          </div>
+          <span class="font-display font-bold text-base text-amber-300">+1 pt ea</span>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/80 border border-white/10 flex justify-between items-center">
+          <div>
+            <div class="font-bold text-sky-300">Permanent Lock-In Strategy</div>
+            <div class="text-xs text-slate-400">Surround a tile with 4 different colors so it can never be blocked</div>
+          </div>
+          <span class="font-display font-bold text-base text-sky-300">Safe +1</span>
+        </div>
+      </div>
+      <button id="btnResumeFromRules" class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-base transition cursor-pointer">
+        Back to Game
+      </button>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * 1. GAME CONFIGURATION, CPU DIFFICULTY TIERS & SCORING CONSTANTS
+     * ============================================================================
+     */
+    const GRID_SIZE = 7;
+    const TOTAL_CELLS = GRID_SIZE * GRID_SIZE; // 49 squares
+    const TURN_TIME_LIMIT = 5.0; // Seconds per square before random placement
+    const SIM_TILE_INTERVAL = 0.1; // 1 tile every 0.1s during initial CPU benchmark
+    const CPU_RESULT_PAUSE_DURATION = 2.4; // Seconds to display CPU score before player turn starts
+    const VISIBLE_QUEUE_SLOTS = 7; // Number of upcoming tiles visible in the right queue
+    const POINTS_PER_ISLAND = 1; // Linear scoring: 1 point per isolated island
+
+    // Secure WebSocket (WSS) MQTT Brokers with automatic failover (Port 8084 / 8884 TLS)
+    const WSS_BROKERS = [
+      { name: 'EMQX WSS', url: 'wss://broker.emqx.io:8084/mqtt' },
+      { name: 'HiveMQ WSS', url: 'wss://broker.hivemq.com:8884/mqtt' }
+    ];
+    const TOPIC_ROOT = 'cm7x7-islands/rooms';
+
+    const TILE_COLORS = {
+      red:    { name: 'Red',    fill: '#EF4444', light: '#FCA5A5', dark: '#991B1B', border: '#FEE2E2' },
+      orange: { name: 'Orange', fill: '#F97316', light: '#FDBA74', dark: '#9A3412', border: '#FFEDD5' },
+      yellow: { name: 'Yellow', fill: '#FACC15', light: '#FEF08A', dark: '#A16207', border: '#FEF9C3' },
+      blue:   { name: 'Blue',   fill: '#3B82F6', light: '#93C5FD', dark: '#1E40AF', border: '#DBEAFE' },
+      green:  { name: 'Green',  fill: '#22C55E', light: '#86EFAC', dark: '#166534', border: '#DCFCE7' },
+      purple: { name: 'Purple', fill: '#A855F7', light: '#D8B4FE', dark: '#6B21A8', border: '#F3E8FF' }
+    };
+    const COLOR_KEYS = Object.keys(TILE_COLORS);
+
+    const BACKGROUNDS = ['Space', 'Ocean', 'Sky', 'Mountains', 'Desert'];
+
+    const ORTHO_DIRS = [
+      { dr: -1, dc: 0 },
+      { dr: 1, dc: 0 },
+      { dr: 0, dc: -1 },
+      { dr: 0, dc: 1 }
+    ];
+
+    /**
+     * 6 CPU INTELLIGENCE TIERS (TUNED FOR ISLAND ISOLATION)
+     */
+    const CPU_DIFFICULTIES = {
+      casual: {
+        id: 'casual',
+        label: 'Casual',
+        tier: 'Tier 0: Baseline Random',
+        expected: '22–31 pts',
+        badgeColor: 'text-slate-300',
+        desc: 'Picks any open square uniformly at random without checking neighbors.'
+      },
+      easy: {
+        id: 'easy',
+        label: 'Easy',
+        tier: 'Tier 1: Edge & Corner Seeker',
+        expected: '33–40 pts',
+        badgeColor: 'text-sky-300',
+        desc: 'Prefers edges and corners (fewer neighbors) and tries to avoid same-color touches.'
+      },
+      medium: {
+        id: 'medium',
+        label: 'Medium',
+        tier: 'Tier 3: Epsilon-Greedy (50%)',
+        expected: '35–42 pts',
+        badgeColor: 'text-teal-300',
+        desc: 'Flips a coin each turn — 50% random placement, 50% 1-ply greedy island preservation.'
+      },
+      hard: {
+        id: 'hard',
+        label: 'Hard',
+        tier: 'Tier 2: 1-Ply Greedy',
+        expected: '42–47 pts',
+        badgeColor: 'text-amber-300',
+        desc: 'Evaluates every open square to maximize total islands, locking tiles beside other colors.'
+      },
+      expert: {
+        id: 'expert',
+        label: 'Expert',
+        tier: 'Tier 4: 3-Tile Queue Lookahead',
+        expected: '45–49 pts',
+        badgeColor: 'text-orange-300',
+        desc: 'Runs a 3-move beam search across the visible queue to prevent future color collisions.'
+      },
+      master: {
+        id: 'master',
+        label: 'Master',
+        tier: 'Tier 5: Monte Carlo Rollouts',
+        expected: '47–49 pts',
+        badgeColor: 'text-rose-400',
+        desc: 'Simulates full 49-tile completions per candidate move to maximize final island count.'
+      }
+    };
+
+    /**
+     * ============================================================================
+     * 2. WEB AUDIO SYNTHESIZER (Zero external audio files needed)
+     * ============================================================================
+     */
+    let soundEnabled = true;
+    let audioCtx = null;
+
+    function playTone(freq, type = 'sine', duration = 0.12, gainVal = 0.15) {
+      if (!soundEnabled) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {
+        // Ignore audio restrictions if not yet interacted
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 3. GAME & 2P WEBSOCKET NETWORK STATE
+     * ============================================================================
+     */
+    const state = {
+      // Game Mode: '1P' | '2P'
+      gameMode: '1P',
+      // Phases: 'IDLE' | 'CPU_SIM' | 'CPU_SCORE_PAUSE' | 'PLAYER_TURN' | 'GAME_OVER'
+      phase: 'IDLE',
+      difficulty: 'medium',
+      grid: Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null)),
+      masterQueue: [],
+      queue: [],
+      background: 'Space',
+      timeLeft: TURN_TIME_LIMIT,
+      simTimer: 0,
+      cpuPauseTimer: 0,
+      placedCount: 0,
+      targetScore: null,
+      cpuReport: null,
+      isPaused: false,
+
+      // 2P MQTT-over-WSS State
+      net: {
+        client: null,
+        sessionToken: 0,
+        helloInterval: null,
+        isHost: false,
+        roomCode: '',
+        inTopic: '',
+        outTopic: '',
+        connected: false,
+        oppPlaced: 0,
+        oppScore: 0,
+        oppFinished: false,
+        myFinished: false,
+        disconnected: false
+      },
+
+      // Drag & Drop State
+      isDragging: false,
+      dragColor: null,
+      pointerX: 0,
+      pointerY: 0,
+      hoverCell: null,
+
+      // Visual Animations & Highlights
+      popAnimations: [],
+      floatingToasts: [],
+      queueDropAnim: 0,
+      bgParticles: [],
+      scoreReport: null,
+      highlightedCells: [],
+      pinnedGroupIdx: null
+    };
+
+    const layout = {
+      width: 1366,
+      height: 712,
+      cellSize: 78,
+      cellGap: 6,
+      gridX: 100,
+      gridY: 50,
+      gridTotalW: 600,
+      gridTotalH: 600,
+      queueX: 760,
+      queueY: 50,
+      queueW: 150,
+      queueH: 600,
+      summaryX: 760,
+      summaryY: 38,
+      summaryW: 420,
+      summaryH: 624,
+      bottomSlotRect: { x: 0, y: 0, w: 0, h: 0 }
+    };
+
+    /**
+     * ============================================================================
+     * 4. SECURE WEBSOCKET (WSS) 2-PLAYER NETWORKING (NO WEBRTC / NO LAN TWEAKS)
+     * ============================================================================
+     */
+    function generateRoomCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let i = 0; i < 4; i++) {
+        code += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return code;
+    }
+
+    function setLanStatus(text, tone = 'neutral') {
+      const el = document.getElementById('lanStatusBox');
+      el.textContent = text;
+      if (tone === 'error') {
+        el.className = 'px-3.5 py-2.5 rounded-xl bg-rose-950/90 border border-rose-400/50 text-xs font-semibold text-rose-200';
+      } else if (tone === 'success') {
+        el.className = 'px-3.5 py-2.5 rounded-xl bg-emerald-950/90 border border-emerald-400/50 text-xs font-semibold text-emerald-200';
+      } else if (tone === 'waiting') {
+        el.className = 'px-3.5 py-2.5 rounded-xl bg-amber-950/90 border border-amber-400/40 text-xs font-semibold text-amber-200';
+      } else {
+        el.className = 'px-3.5 py-2.5 rounded-xl bg-slate-950/90 border border-white/10 text-xs font-semibold text-slate-300';
+      }
+    }
+
+    function stopHelloRetry() {
+      if (state.net.helloInterval) {
+        clearInterval(state.net.helloInterval);
+        state.net.helloInterval = null;
+      }
+    }
+
+    function destroyNetSession() {
+      stopHelloRetry();
+      state.net.sessionToken++;
+      if (state.net.client) {
+        try {
+          if (state.net.connected && state.net.outTopic) {
+            state.net.client.publish(
+              state.net.outTopic,
+              JSON.stringify({ type: 'DISCONNECTED' }),
+              { qos: 0 }
+            );
+          }
+          state.net.client.end(true);
+        } catch (e) {}
+      }
+      state.net = {
+        client: null,
+        sessionToken: state.net.sessionToken,
+        helloInterval: null,
+        isHost: false,
+        roomCode: '',
+        inTopic: '',
+        outTopic: '',
+        connected: false,
+        oppPlaced: 0,
+        oppScore: 0,
+        oppFinished: false,
+        myFinished: false,
+        disconnected: false
+      };
+      document.getElementById('hostCodeBox').classList.add('hidden');
+    }
+
+    function sendNetMessage(payload, qos = 1) {
+      if (state.net.client && state.net.client.connected && state.net.outTopic) {
+        try {
+          state.net.client.publish(state.net.outTopic, JSON.stringify(payload), { qos });
+        } catch (e) {
+          // Ignore transient publish errors
+        }
+      }
+    }
+
+    function handleIncomingNetMessage(msg) {
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'HELLO' && state.net.isHost) {
+        if (!state.net.connected) {
+          state.net.connected = true;
+          state.net.disconnected = false;
+          state.gameMode = '2P';
+          setLanStatus('Player 2 connected! Launching match...', 'success');
+          launchTwoPlayerMatchAsHost();
+        }
+      } else if (msg.type === 'START_MATCH' && !state.net.isHost) {
+        stopHelloRetry();
+        state.net.connected = true;
+        state.net.disconnected = false;
+        state.gameMode = '2P';
+        setLanStatus('Connected! Launching match...', 'success');
+        startTwoPlayerRound(msg.masterQueue, msg.background);
+      } else if (msg.type === 'PROGRESS') {
+        state.net.oppPlaced = msg.placedCount;
+        state.net.oppScore = msg.liveScore;
+        updateHUD();
+      } else if (msg.type === 'FINISHED') {
+        state.net.oppPlaced = TOTAL_CELLS;
+        state.net.oppScore = msg.totalScore;
+        state.net.oppFinished = true;
+        updateHUD();
+        if (state.phase === 'GAME_OVER' && state.scoreReport) {
+          renderScorePanel(state.scoreReport);
+        }
+      } else if (msg.type === 'REMATCH_REQUEST' && state.net.isHost) {
+        launchTwoPlayerMatchAsHost();
+      } else if (msg.type === 'DISCONNECTED') {
+        state.net.connected = false;
+        state.net.disconnected = true;
+        updateHUD();
+        if (state.phase === 'GAME_OVER' && state.scoreReport) {
+          renderScorePanel(state.scoreReport);
+        } else if (state.gameMode === '2P' && state.phase === 'PLAYER_TURN') {
+          document.getElementById('cpuBannerText').textContent = 'Opponent left the 2-player match.';
+          document.getElementById('btnSkipSim').classList.add('hidden');
+          document.getElementById('cpuBanner').classList.remove('hidden');
+        }
+      }
+    }
+
+    function connectToWssBroker(roomCode, isHost, brokerIndex = 0) {
+      if (typeof mqtt === 'undefined') {
+        setLanStatus('WebSocket library failed to load. Check internet/CDN access.', 'error');
+        return;
+      }
+
+      if (brokerIndex >= WSS_BROKERS.length) {
+        setLanStatus('Could not reach WebSocket relay servers. Check internet access.', 'error');
+        return;
+      }
+
+      const token = state.net.sessionToken;
+      const broker = WSS_BROKERS[brokerIndex];
+      const inTopic = `${TOPIC_ROOT}/${roomCode}/${isHost ? 'to-host' : 'to-guest'}`;
+      const outTopic = `${TOPIC_ROOT}/${roomCode}/${isHost ? 'to-guest' : 'to-host'}`;
+
+      state.net.isHost = isHost;
+      state.net.roomCode = roomCode;
+      state.net.inTopic = inTopic;
+      state.net.outTopic = outTopic;
+
+      const clientId = `cm7x7_isl_${roomCode}_${isHost ? 'h' : 'g'}_${Math.random().toString(16).slice(2, 8)}`;
+      let opened = false;
+
+      const client = mqtt.connect(broker.url, {
+        clientId,
+        clean: true,
+        connectTimeout: 5000,
+        reconnectPeriod: 2000,
+        will: {
+          topic: outTopic,
+          payload: JSON.stringify({ type: 'DISCONNECTED' }),
+          qos: 0,
+          retain: false
+        }
+      });
+
+      state.net.client = client;
+
+      const fallbackTimer = setTimeout(() => {
+        if (!opened && state.net.sessionToken === token) {
+          try { client.end(true); } catch (e) {}
+          setLanStatus(`Switching to backup relay (${WSS_BROKERS[brokerIndex + 1]?.name || 'next'})...`, 'waiting');
+          connectToWssBroker(roomCode, isHost, brokerIndex + 1);
+        }
+      }, 5200);
+
+      client.on('connect', () => {
+        if (state.net.sessionToken !== token) {
+          client.end(true);
+          return;
+        }
+        opened = true;
+        clearTimeout(fallbackTimer);
+
+        client.subscribe(inTopic, { qos: 1 }, (err) => {
+          if (err) {
+            setLanStatus(`Room subscription error: ${err.message}`, 'error');
+            return;
+          }
+
+          if (isHost) {
+            document.getElementById('hostRoomCodeDisplay').textContent = roomCode;
+            document.getElementById('hostCodeBox').classList.remove('hidden');
+            setLanStatus(`Room ${roomCode} live via ${broker.name}! Waiting for Player 2...`, 'waiting');
+          } else {
+            setLanStatus(`Joined relay (${broker.name}) — contacting Room ${roomCode}...`, 'waiting');
+            sendNetMessage({ type: 'HELLO' }, 1);
+            stopHelloRetry();
+            let attempts = 0;
+            state.net.helloInterval = setInterval(() => {
+              attempts++;
+              if (state.net.connected || state.net.sessionToken !== token) {
+                stopHelloRetry();
+                return;
+              }
+              if (attempts >= 12) {
+                stopHelloRetry();
+                setLanStatus(`No host responded for Room "${roomCode}". Verify the 4-character code.`, 'error');
+                return;
+              }
+              sendNetMessage({ type: 'HELLO' }, 1);
+            }, 1500);
+          }
+        });
+      });
+
+      client.on('message', (topic, payloadBuffer) => {
+        if (state.net.sessionToken !== token || topic !== inTopic) return;
+        try {
+          const parsed = JSON.parse(payloadBuffer.toString());
+          handleIncomingNetMessage(parsed);
+        } catch (e) {
+          // Ignore malformed payloads
+        }
+      });
+
+      client.on('error', () => {
+        if (!opened && state.net.sessionToken === token) {
+          clearTimeout(fallbackTimer);
+          try { client.end(true); } catch (e) {}
+          connectToWssBroker(roomCode, isHost, brokerIndex + 1);
+        }
+      });
+    }
+
+    function hostLanMatch() {
+      destroyNetSession();
+      const code = generateRoomCode();
+      setLanStatus(`Creating Room ${code}...`, 'waiting');
+      connectToWssBroker(code, true, 0);
+    }
+
+    function joinLanMatch() {
+      const rawCode = document.getElementById('inputJoinCode').value.trim().toUpperCase();
+      if (rawCode.length !== 4) {
+        setLanStatus('Please enter the 4-character Room Code from Player 1.', 'error');
+        return;
+      }
+      destroyNetSession();
+      setLanStatus(`Connecting to Room ${rawCode}...`, 'waiting');
+      connectToWssBroker(rawCode, false, 0);
+    }
+
+    function launchTwoPlayerMatchAsHost() {
+      const queue = createRandomQueue();
+      const bg = BACKGROUNDS[Math.floor(Math.random() * BACKGROUNDS.length)];
+      sendNetMessage({ type: 'START_MATCH', masterQueue: queue, background: bg }, 1);
+      startTwoPlayerRound(queue, bg);
+    }
+
+    function startTwoPlayerRound(sharedQueue, sharedBackground) {
+      document.getElementById('startModal').classList.add('hidden');
+      document.getElementById('cpuResultCard').classList.add('hidden');
+      document.getElementById('cpuBanner').classList.add('hidden');
+      document.getElementById('scorePanel').classList.add('hidden');
+      document.getElementById('btnClearHighlight').classList.add('hidden');
+
+      state.gameMode = '2P';
+      state.grid = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
+      state.masterQueue = [...sharedQueue];
+      state.queue = [...sharedQueue];
+      state.background = sharedBackground;
+      state.timeLeft = TURN_TIME_LIMIT;
+      state.placedCount = 0;
+      state.targetScore = null;
+      state.cpuReport = null;
+      state.isPaused = false;
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+      state.popAnimations = [];
+      state.floatingToasts = [];
+      state.queueDropAnim = 0;
+      state.scoreReport = null;
+      state.highlightedCells = [];
+      state.pinnedGroupIdx = null;
+
+      state.net.oppPlaced = 0;
+      state.net.oppScore = 0;
+      state.net.oppFinished = false;
+      state.net.myFinished = false;
+
+      initBackgroundParticles(state.background);
+      document.getElementById('themeBadge').textContent = `World: ${state.background}`;
+
+      state.phase = 'PLAYER_TURN';
+      resizeCanvas();
+      playTone(660, 'sine', 0.12, 0.14);
+      updateHUD();
+    }
+
+    /**
+     * ============================================================================
+     * 5. LINEAR ISLAND SCORING ENGINE (1 POINT PER ISOLATED TILE)
+     * ============================================================================
+     */
+    function isCellIsland(grid, r, c) {
+      const color = grid[r][c];
+      if (!color) return false;
+      if (r > 0 && grid[r - 1][c] === color) return false;
+      if (r < GRID_SIZE - 1 && grid[r + 1][c] === color) return false;
+      if (c > 0 && grid[r][c - 1] === color) return false;
+      if (c < GRID_SIZE - 1 && grid[r][c + 1] === color) return false;
+      return true;
+    }
+
+    function fastEvaluateScore(grid) {
+      let islands = 0;
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (isCellIsland(grid, r, c)) {
+            islands += POINTS_PER_ISLAND;
+          }
+        }
+      }
+      return islands;
+    }
+
+    function evaluateBoard(grid) {
+      const isIslandGrid = Array.from({ length: GRID_SIZE }, () => new Uint8Array(GRID_SIZE));
+      const colorBuckets = {};
+      for (const cKey of COLOR_KEYS) {
+        colorBuckets[cKey] = {
+          color: cKey,
+          totalTiles: 0,
+          islandCount: 0,
+          points: 0,
+          cells: []
+        };
+      }
+
+      let totalScore = 0;
+      let totalPlaced = 0;
+
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          const color = grid[r][c];
+          if (!color) continue;
+          totalPlaced++;
+          colorBuckets[color].totalTiles++;
+
+          if (isCellIsland(grid, r, c)) {
+            isIslandGrid[r][c] = 1;
+            totalScore += POINTS_PER_ISLAND;
+            colorBuckets[color].islandCount++;
+            colorBuckets[color].points += POINTS_PER_ISLAND;
+            colorBuckets[color].cells.push({ r, c });
+          }
+        }
+      }
+
+      const colorGroups = Object.values(colorBuckets)
+        .filter(g => g.totalTiles > 0)
+        .sort((a, b) => b.points - a.points || b.totalTiles - a.totalTiles);
+
+      return {
+        totalScore,
+        totalPlaced,
+        connectedCount: totalPlaced - totalScore,
+        isIslandGrid,
+        colorGroups
+      };
+    }
+
+    /**
+     * ============================================================================
+     * 6. CPU INTELLIGENCE ENGINE (TIERS 0–5 FOR ISLAND STRATEGY)
+     * ============================================================================
+     */
+    function getEmptyCells(grid) {
+      const cells = [];
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          if (grid[r][c] === null) cells.push({ r, c });
+        }
+      }
+      return cells;
+    }
+
+    function cloneGrid(grid) {
+      return grid.map(row => [...row]);
+    }
+
+    function pickRandomCell(emptyCells) {
+      return emptyCells[Math.floor(Math.random() * emptyCells.length)];
+    }
+
+    function pickEdgeSeekerCell(grid, emptyCells, color) {
+      let bestCell = emptyCells[0];
+      let bestVal = -Infinity;
+
+      for (const cell of emptyCells) {
+        let sameNeighbors = 0;
+        let diffNeighbors = 0;
+        for (const { dr, dc } of ORTHO_DIRS) {
+          const nr = cell.r + dr;
+          const nc = cell.c + dc;
+          if (nr >= 0 && nr < GRID_SIZE && nc >= 0 && nc < GRID_SIZE) {
+            if (grid[nr][nc] === color) sameNeighbors++;
+            else if (grid[nr][nc] !== null) diffNeighbors++;
+          }
+        }
+        const edgeDist = Math.min(cell.r, GRID_SIZE - 1 - cell.r) + Math.min(cell.c, GRID_SIZE - 1 - cell.c);
+        const val = -sameNeighbors * 4.0 + diffNeighbors * 0.6 - edgeDist * 0.35 + Math.random() * 0.45;
+        if (val > bestVal) {
+          bestVal = val;
+          bestCell = cell;
+        }
+      }
+      return bestCell;
+    }
+
+    function rankGreedyCandidates(grid, emptyCells, color) {
+      const ranked = [];
+      for (const cell of emptyCells) {
+        grid[cell.r][cell.c] = color;
+        const immediateScore = fastEvaluateScore(grid);
+        grid[cell.r][cell.c] = null;
+
+        // Positional tie-breaker:
+        // Placing beside ALREADY-OCCUPIED different colors locks in a permanent safe island,
+        // while keeping open interior spaces free for future tiles.
+        let diffColorNeighbors = 0;
+        let wallCount = 0;
+        for (const { dr, dc } of ORTHO_DIRS) {
+          const nr = cell.r + dr;
+          const nc = cell.c + dc;
+          if (nr < 0 || nr >= GRID_SIZE || nc < 0 || nc >= GRID_SIZE) {
+            wallCount++;
+          } else if (grid[nr][nc] !== null && grid[nr][nc] !== color) {
+            diffColorNeighbors++;
+          }
+        }
+
+        const safeSides = diffColorNeighbors + wallCount; // 4 = completely unbreakable island!
+        const tieBreaker = safeSides * 0.18 + diffColorNeighbors * 0.08 + Math.random() * 0.03;
+        ranked.push({
+          cell,
+          totalVal: immediateScore + tieBreaker
+        });
+      }
+      ranked.sort((a, b) => b.totalVal - a.totalVal);
+      return ranked;
+    }
+
+    function pickGreedyCell(grid, emptyCells, color) {
+      return rankGreedyCandidates(grid, emptyCells, color)[0].cell;
+    }
+
+    function pickLookaheadCell(grid, emptyCells, queue) {
+      const c0 = queue[0];
+      const c1 = queue[1] || null;
+      const c2 = queue[2] || null;
+
+      if (!c1 || emptyCells.length <= 1) {
+        return pickGreedyCell(grid, emptyCells, c0);
+      }
+
+      const top0 = rankGreedyCandidates(grid, emptyCells, c0).slice(0, 7);
+      let bestMove = top0[0].cell;
+      let bestProjected = -Infinity;
+
+      for (const cand0 of top0) {
+        const g1 = cloneGrid(grid);
+        g1[cand0.cell.r][cand0.cell.c] = c0;
+        const empty1 = getEmptyCells(g1);
+
+        if (empty1.length === 0) {
+          const score = fastEvaluateScore(g1);
+          if (score > bestProjected) {
+            bestProjected = score;
+            bestMove = cand0.cell;
+          }
+          continue;
+        }
+
+        const top1 = rankGreedyCandidates(g1, empty1, c1).slice(0, 4);
+        for (const cand1 of top1) {
+          const g2 = cloneGrid(g1);
+          g2[cand1.cell.r][cand1.cell.c] = c1;
+          const empty2 = getEmptyCells(g2);
+
+          let leafVal;
+          if (!c2 || empty2.length === 0) {
+            leafVal = cand1.totalVal;
+          } else {
+            const top2 = rankGreedyCandidates(g2, empty2, c2)[0];
+            leafVal = top2.totalVal;
+          }
+
+          if (leafVal > bestProjected) {
+            bestProjected = leafVal;
+            bestMove = cand0.cell;
+          }
+        }
+      }
+      return bestMove;
+    }
+
+    function pickRolloutCell(grid, emptyCells, queue) {
+      const c0 = queue[0];
+      if (emptyCells.length === 1) return emptyCells[0];
+
+      const candidates = rankGreedyCandidates(grid, emptyCells, c0).slice(0, 8);
+      const ROLLOUTS_PER_CANDIDATE = 12;
+      const futureColors = queue.slice(1);
+
+      let bestMove = candidates[0].cell;
+      let bestAvgScore = -Infinity;
+
+      for (const cand of candidates) {
+        let sumScore = 0;
+
+        for (let sim = 0; sim < ROLLOUTS_PER_CANDIDATE; sim++) {
+          const simGrid = cloneGrid(grid);
+          simGrid[cand.cell.r][cand.cell.c] = c0;
+
+          const remEmpty = [];
+          for (let r = 0; r < GRID_SIZE; r++) {
+            for (let c = 0; c < GRID_SIZE; c++) {
+              if (simGrid[r][c] === null) remEmpty.push({ r, c });
+            }
+          }
+          for (let i = remEmpty.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [remEmpty[i], remEmpty[j]] = [remEmpty[j], remEmpty[i]];
+          }
+
+          const count = Math.min(remEmpty.length, futureColors.length);
+          for (let k = 0; k < count; k++) {
+            simGrid[remEmpty[k].r][remEmpty[k].c] = futureColors[k];
+          }
+
+          sumScore += fastEvaluateScore(simGrid);
+        }
+
+        const avgScore = sumScore / ROLLOUTS_PER_CANDIDATE + cand.totalVal * 0.08;
+        if (avgScore > bestAvgScore) {
+          bestAvgScore = avgScore;
+          bestMove = cand.cell;
+        }
+      }
+      return bestMove;
+    }
+
+    function chooseCpuMove(grid, queue, difficulty) {
+      const emptyCells = getEmptyCells(grid);
+      if (emptyCells.length === 0 || queue.length === 0) return null;
+      const activeColor = queue[0];
+
+      switch (difficulty) {
+        case 'casual':
+          return pickRandomCell(emptyCells);
+        case 'easy':
+          return pickEdgeSeekerCell(grid, emptyCells, activeColor);
+        case 'medium':
+          return Math.random() < 0.5
+            ? pickRandomCell(emptyCells)
+            : pickGreedyCell(grid, emptyCells, activeColor);
+        case 'hard':
+          return pickGreedyCell(grid, emptyCells, activeColor);
+        case 'expert':
+          return pickLookaheadCell(grid, emptyCells, queue);
+        case 'master':
+          return pickRolloutCell(grid, emptyCells, queue);
+        default:
+          return pickRandomCell(emptyCells);
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 7. INITIALIZATION, 1P CPU BENCHMARK & PLAYER TURN SETUP
+     * ============================================================================
+     */
+    function createRandomQueue() {
+      const queue = [];
+      for (let i = 0; i < TOTAL_CELLS; i++) {
+        const randomColor = COLOR_KEYS[Math.floor(Math.random() * COLOR_KEYS.length)];
+        queue.push(randomColor);
+      }
+      return queue;
+    }
+
+    function initBackgroundParticles(theme) {
+      state.bgParticles = [];
+      if (theme === 'Space') {
+        for (let i = 0; i < 85; i++) {
+          state.bgParticles.push({
+            x: Math.random(),
+            y: Math.random(),
+            r: 0.8 + Math.random() * 2.2,
+            phase: Math.random() * Math.PI * 2,
+            speed: 0.5 + Math.random() * 1.5
+          });
+        }
+      } else if (theme === 'Ocean') {
+        for (let i = 0; i < 38; i++) {
+          state.bgParticles.push({
+            x: Math.random(),
+            y: Math.random(),
+            r: 3 + Math.random() * 7,
+            vy: 0.02 + Math.random() * 0.04,
+            wobble: Math.random() * Math.PI * 2
+          });
+        }
+      } else if (theme === 'Sky') {
+        for (let i = 0; i < 9; i++) {
+          state.bgParticles.push({
+            x: Math.random(),
+            y: 0.08 + Math.random() * 0.65,
+            scale: 0.7 + Math.random() * 0.8,
+            vx: 0.006 + Math.random() * 0.01
+          });
+        }
+      } else if (theme === 'Mountains') {
+        for (let i = 0; i < 25; i++) {
+          state.bgParticles.push({
+            x: Math.random(),
+            y: 0.1 + Math.random() * 0.4,
+            r: 1.5 + Math.random() * 2.5,
+            vx: 0.01 + Math.random() * 0.015
+          });
+        }
+      } else if (theme === 'Desert') {
+        for (let i = 0; i < 30; i++) {
+          state.bgParticles.push({
+            x: Math.random(),
+            y: 0.5 + Math.random() * 0.48,
+            r: 1.2 + Math.random() * 2,
+            vx: 0.025 + Math.random() * 0.03
+          });
+        }
+      }
+    }
+
+    function startNewGame(autoStart = true) {
+      if (state.gameMode === '2P' && state.net.connected) {
+        if (state.net.isHost) {
+          launchTwoPlayerMatchAsHost();
+        } else {
+          sendNetMessage({ type: 'REMATCH_REQUEST' }, 1);
+          document.getElementById('cpuBannerText').textContent = 'Requesting new round from Host...';
+          document.getElementById('btnSkipSim').classList.add('hidden');
+          document.getElementById('cpuBanner').classList.remove('hidden');
+        }
+        return;
+      }
+
+      state.gameMode = '1P';
+      state.grid = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
+      state.masterQueue = createRandomQueue();
+      state.queue = [...state.masterQueue];
+      state.background = BACKGROUNDS[Math.floor(Math.random() * BACKGROUNDS.length)];
+      state.timeLeft = TURN_TIME_LIMIT;
+      state.simTimer = 0;
+      state.cpuPauseTimer = 0;
+      state.placedCount = 0;
+      state.targetScore = null;
+      state.cpuReport = null;
+      state.isPaused = false;
+      state.phase = autoStart ? 'CPU_SIM' : 'IDLE';
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+      state.popAnimations = [];
+      state.floatingToasts = [];
+      state.queueDropAnim = 0;
+      state.scoreReport = null;
+      state.highlightedCells = [];
+      state.pinnedGroupIdx = null;
+
+      initBackgroundParticles(state.background);
+
+      const diffInfo = CPU_DIFFICULTIES[state.difficulty];
+      document.getElementById('themeBadge').textContent = `World: ${state.background}`;
+      document.getElementById('scorePanel').classList.add('hidden');
+      document.getElementById('btnClearHighlight').classList.add('hidden');
+      document.getElementById('cpuResultCard').classList.add('hidden');
+
+      if (autoStart) {
+        document.getElementById('btnSkipSim').classList.remove('hidden');
+        document.getElementById('cpuBannerText').textContent = `CPU (${diffInfo.label} • ${diffInfo.tier}) placing...`;
+        document.getElementById('cpuBanner').classList.remove('hidden');
+      } else {
+        document.getElementById('cpuBanner').classList.add('hidden');
+      }
+
+      resizeCanvas();
+      updateHUD();
+    }
+
+    function stepCpuSimulationTile() {
+      const chosen = chooseCpuMove(state.grid, state.queue, state.difficulty);
+      if (!chosen || state.queue.length === 0) {
+        completeCpuSimulation();
+        return;
+      }
+
+      const color = state.queue.shift();
+      state.grid[chosen.r][chosen.c] = color;
+      state.placedCount++;
+      state.queueDropAnim = 1.0;
+      state.popAnimations.push({ r: chosen.r, c: chosen.c, progress: 0, isAuto: true });
+
+      playTone(320 + (state.placedCount % 8) * 35, 'sine', 0.05, 0.045);
+      updateHUD();
+
+      if (state.placedCount >= TOTAL_CELLS || state.queue.length === 0) {
+        completeCpuSimulation();
+      }
+    }
+
+    function skipCpuSimulation() {
+      if (state.phase !== 'CPU_SIM') return;
+      document.getElementById('cpuBannerText').textContent = 'Calculating remaining CPU moves...';
+
+      setTimeout(() => {
+        if (state.phase !== 'CPU_SIM') return;
+        while (state.placedCount < TOTAL_CELLS && state.queue.length > 0) {
+          const chosen = chooseCpuMove(state.grid, state.queue, state.difficulty);
+          if (!chosen) break;
+          state.grid[chosen.r][chosen.c] = state.queue.shift();
+          state.placedCount++;
+        }
+        completeCpuSimulation();
+      }, 10);
+    }
+
+    function completeCpuSimulation() {
+      const cpuReport = evaluateBoard(state.grid);
+      const diffInfo = CPU_DIFFICULTIES[state.difficulty];
+      state.cpuReport = cpuReport;
+      state.targetScore = cpuReport.totalScore;
+      state.phase = 'CPU_SCORE_PAUSE';
+      state.cpuPauseTimer = CPU_RESULT_PAUSE_DURATION;
+
+      document.getElementById('cpuBanner').classList.add('hidden');
+      document.getElementById('cpuResultTierLabel').textContent = `${diffInfo.label} • ${diffInfo.tier}`;
+      document.getElementById('cpuResultScore').textContent = state.targetScore;
+      document.getElementById('cpuCardProgress').style.width = '100%';
+      document.getElementById('cpuResultCard').classList.remove('hidden');
+
+      playTone(440, 'triangle', 0.14, 0.14);
+      setTimeout(() => playTone(554, 'triangle', 0.2, 0.14), 110);
+
+      updateHUD();
+    }
+
+    function beginPlayerTurn() {
+      document.getElementById('cpuResultCard').classList.add('hidden');
+      document.getElementById('cpuBanner').classList.add('hidden');
+
+      state.grid = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
+      state.queue = [...state.masterQueue];
+      state.placedCount = 0;
+      state.timeLeft = TURN_TIME_LIMIT;
+      state.popAnimations = [];
+      state.floatingToasts = [];
+      state.queueDropAnim = 0;
+      state.highlightedCells = [];
+      state.pinnedGroupIdx = null;
+      state.phase = 'PLAYER_TURN';
+
+      resizeCanvas();
+      playTone(660, 'sine', 0.12, 0.14);
+      updateHUD();
+    }
+
+    /**
+     * ============================================================================
+     * 8. PLACEMENT & 5-SECOND SHOT CLOCK LOGIC (PLAYER TURN)
+     * ============================================================================
+     */
+    function placeTileAt(r, c, isAuto = false) {
+      if (state.phase !== 'PLAYER_TURN' || state.queue.length === 0) return;
+      if (state.grid[r][c] !== null) return;
+
+      const scoreBefore = fastEvaluateScore(state.grid);
+      const color = state.queue.shift();
+      state.grid[r][c] = color;
+      state.placedCount++;
+      state.timeLeft = TURN_TIME_LIMIT;
+      state.queueDropAnim = 1.0;
+
+      const scoreAfter = fastEvaluateScore(state.grid);
+      const delta = scoreAfter - scoreBefore;
+
+      state.popAnimations.push({ r, c, progress: 0, isAuto });
+
+      const cx = layout.gridX + c * (layout.cellSize + layout.cellGap) + layout.cellSize / 2;
+      const cy = layout.gridY + r * (layout.cellSize + layout.cellGap) + layout.cellSize / 2;
+
+      if (isAuto) {
+        playTone(240, 'triangle', 0.18, 0.16);
+        state.floatingToasts.push({
+          x: cx,
+          y: cy,
+          text: delta > 0 ? 'AUTO (+1)' : 'AUTO-PLACED!',
+          color: delta > 0 ? '#FDE047' : '#FDA4AF',
+          alpha: 1.0,
+          vy: -42
+        });
+      } else if (delta > 0) {
+        playTone(540 + (state.placedCount % 6) * 40, 'sine', 0.1, 0.12);
+        state.floatingToasts.push({
+          x: cx,
+          y: cy,
+          text: '+1 ISLAND',
+          color: '#6EE7B7',
+          alpha: 1.0,
+          vy: -38
+        });
+      } else {
+        playTone(260, 'triangle', 0.14, 0.13);
+        state.floatingToasts.push({
+          x: cx,
+          y: cy,
+          text: delta < 0 ? `BLOCKED (${delta})` : 'BLOCKED (0)',
+          color: '#FDA4AF',
+          alpha: 1.0,
+          vy: -38
+        });
+      }
+
+      if (state.gameMode === '2P') {
+        sendNetMessage({
+          type: 'PROGRESS',
+          placedCount: state.placedCount,
+          liveScore: scoreAfter
+        }, 0);
+      }
+
+      updateHUD();
+
+      if (state.placedCount >= TOTAL_CELLS || state.queue.length === 0) {
+        finishGame();
+      }
+    }
+
+    function placeRandomlyOnTimeout() {
+      const emptyCells = getEmptyCells(state.grid);
+      if (emptyCells.length === 0) return;
+
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+
+      const chosen = emptyCells[Math.floor(Math.random() * emptyCells.length)];
+      placeTileAt(chosen.r, chosen.c, true);
+    }
+
+    function finishGame() {
+      state.phase = 'GAME_OVER';
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+      state.pinnedGroupIdx = null;
+      state.highlightedCells = [];
+
+      resizeCanvas();
+
+      const report = evaluateBoard(state.grid);
+      state.scoreReport = report;
+
+      if (state.gameMode === '2P') {
+        state.net.myFinished = true;
+        sendNetMessage({
+          type: 'FINISHED',
+          totalScore: report.totalScore
+        }, 1);
+      }
+
+      const compareScore = state.gameMode === '2P' ? state.net.oppScore : (state.targetScore ?? 0);
+      const won = report.totalScore > compareScore;
+      if (won) {
+        playTone(587, 'sine', 0.14, 0.15);
+        setTimeout(() => playTone(740, 'sine', 0.14, 0.15), 110);
+        setTimeout(() => playTone(880, 'sine', 0.28, 0.16), 220);
+      } else {
+        playTone(440, 'triangle', 0.18, 0.15);
+        setTimeout(() => playTone(330, 'triangle', 0.25, 0.15), 140);
+      }
+
+      updateHUD();
+      renderScorePanel(report);
+    }
+
+    /**
+     * ============================================================================
+     * 9. SIDE-BY-SIDE SCORE SUMMARY RENDERING & HIGHLIGHT PINNING
+     * ============================================================================
+     */
+    function syncPinnedGroupStyles() {
+      const clearBtn = document.getElementById('btnClearHighlight');
+      if (state.pinnedGroupIdx !== null && state.scoreReport && state.scoreReport.colorGroups[state.pinnedGroupIdx]) {
+        state.highlightedCells = state.scoreReport.colorGroups[state.pinnedGroupIdx].cells;
+        clearBtn.classList.remove('hidden');
+      } else {
+        state.highlightedCells = [];
+        clearBtn.classList.add('hidden');
+      }
+
+      document.querySelectorAll('[data-group-idx]').forEach((row) => {
+        const idx = Number(row.getAttribute('data-group-idx'));
+        const isPinned = idx === state.pinnedGroupIdx;
+        row.className = isPinned
+          ? 'flex items-center justify-between px-3 py-2.5 rounded-xl bg-amber-400/20 border-2 border-amber-400 transition cursor-pointer shadow-md'
+          : 'flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-800/90 border border-white/10 transition cursor-pointer';
+      });
+    }
+
+    function positionScorePanel() {
+      const panel = document.getElementById('scorePanel');
+      panel.style.left = `${layout.summaryX}px`;
+      panel.style.top = `${layout.summaryY}px`;
+      panel.style.width = `${layout.summaryW}px`;
+      panel.style.height = `${layout.summaryH}px`;
+    }
+
+    function renderScorePanel(report) {
+      const badge = document.getElementById('outcomeBadge');
+      const compText = document.getElementById('targetComparisonText');
+      const subText = document.getElementById('islandStatsSubtext');
+      document.getElementById('finalScoreValue').textContent = report.totalScore;
+      subText.innerHTML = `<strong class="text-emerald-300">${report.totalScore} Islands</strong> (+1 pt) • <strong class="text-rose-300">${report.connectedCount} Connected</strong> (0 pts) — Click a color to highlight`;
+
+      if (state.gameMode === '2P') {
+        const oppScore = state.net.oppScore;
+        const diff = report.totalScore - oppScore;
+
+        if (!state.net.oppFinished && !state.net.disconnected) {
+          badge.textContent = 'Finished First! Waiting for Opponent...';
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-sky-400/20 text-sky-300 border border-sky-400/40 mb-1.5';
+          compText.textContent = `Opponent: ${state.net.oppPlaced} / ${TOTAL_CELLS} tiles (${oppScore} pts so far)`;
+        } else if (state.net.disconnected && !state.net.oppFinished) {
+          badge.textContent = 'Opponent Left Match';
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 mb-1.5';
+          compText.textContent = `Last Opponent Score: ${oppScore} pts (${state.net.oppPlaced}/49)`;
+        } else if (diff > 0) {
+          badge.textContent = `You Win! +${diff} Island${diff === 1 ? '' : 's'} Over Opponent`;
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 mb-1.5';
+          compText.textContent = `Opponent Final Score: ${oppScore} pts`;
+        } else if (diff === 0) {
+          badge.textContent = '2-Player Tie Game!';
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 mb-1.5';
+          compText.textContent = `Both players scored ${oppScore} islands!`;
+        } else {
+          badge.textContent = `Opponent Wins by ${Math.abs(diff)} Island${Math.abs(diff) === 1 ? '' : 's'}`;
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-rose-400/20 text-rose-300 border border-rose-400/40 mb-1.5';
+          compText.textContent = `Opponent Final Score: ${oppScore} pts`;
+        }
+      } else {
+        const target = state.targetScore ?? 0;
+        const diff = report.totalScore - target;
+        const diffInfo = CPU_DIFFICULTIES[state.difficulty];
+
+        if (diff > 0) {
+          badge.textContent = `Victory! +${diff} Island${diff === 1 ? '' : 's'} Above ${diffInfo.label} CPU`;
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 mb-1.5';
+        } else if (diff === 0) {
+          badge.textContent = `Tie Game! Matched ${diffInfo.label} CPU`;
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 mb-1.5';
+        } else {
+          badge.textContent = `${Math.abs(diff)} Island${Math.abs(diff) === 1 ? '' : 's'} Short of ${diffInfo.label} CPU`;
+          badge.className =
+            'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-rose-400/20 text-rose-300 border border-rose-400/40 mb-1.5';
+        }
+        compText.textContent = `${diffInfo.label} CPU (${diffInfo.tier}): ${target} pts`;
+      }
+
+      const list = document.getElementById('scoreBreakdownList');
+      list.innerHTML = '';
+
+      if (report.colorGroups.length === 0) {
+        list.innerHTML = `<div class="text-center text-slate-400 py-8 text-xs">No tiles placed on this board.</div>`;
+      } else {
+        report.colorGroups.forEach((grp, idx) => {
+          const sw = TILE_COLORS[grp.color];
+          const blocked = grp.totalTiles - grp.islandCount;
+          const statusDetail = blocked > 0
+            ? `${grp.islandCount} isolated • ${blocked} touching same color`
+            : `All ${grp.totalTiles} isolated!`;
+
+          const row = document.createElement('div');
+          row.setAttribute('data-group-idx', String(idx));
+          row.className =
+            'flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-800/90 border border-white/10 transition cursor-pointer';
+          row.innerHTML = `
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-4 h-4 rounded-md shrink-0 border border-white/50 shadow-xs" style="background:${sw.fill}"></span>
+              <div class="truncate">
+                <div class="text-xs font-bold text-white truncate">${sw.name} Islands (${grp.islandCount} / ${grp.totalTiles})</div>
+                <div class="text-[11px] text-slate-400">${statusDetail}</div>
+              </div>
+            </div>
+            <span class="font-display font-bold text-sm shrink-0 ml-2 ${grp.points > 0 ? 'text-emerald-400' : 'text-slate-500'}">
+              +${grp.points} pt${grp.points === 1 ? '' : 's'}
+            </span>
+          `;
+
+          row.addEventListener('mouseenter', () => {
+            state.highlightedCells = grp.cells;
+          });
+          row.addEventListener('mouseleave', () => {
+            if (state.pinnedGroupIdx !== null && state.scoreReport.colorGroups[state.pinnedGroupIdx]) {
+              state.highlightedCells = state.scoreReport.colorGroups[state.pinnedGroupIdx].cells;
+            } else {
+              state.highlightedCells = [];
+            }
+          });
+          row.addEventListener('click', () => {
+            state.pinnedGroupIdx = state.pinnedGroupIdx === idx ? null : idx;
+            syncPinnedGroupStyles();
+          });
+
+          list.appendChild(row);
+        });
+      }
+
+      positionScorePanel();
+      document.getElementById('scorePanel').classList.remove('hidden');
+    }
+
+    /**
+     * ============================================================================
+     * 10. LOBBY TABS, DIFFICULTY UI SYNC & RESPONSIVE CANVAS LAYOUT
+     * ============================================================================
+     */
+    function switchLobbyTab(tab) {
+      const btn1P = document.getElementById('tabMode1P');
+      const btn2P = document.getElementById('tabMode2P');
+      const panel1P = document.getElementById('panelMode1P');
+      const panel2P = document.getElementById('panelMode2P');
+
+      if (tab === '2P') {
+        btn2P.className = 'py-2 rounded-lg bg-amber-400 text-slate-950 font-display font-bold text-sm transition cursor-pointer';
+        btn1P.className = 'py-2 rounded-lg text-slate-300 hover:text-white font-display font-bold text-sm transition cursor-pointer';
+        panel1P.classList.add('hidden');
+        panel2P.classList.remove('hidden');
+      } else {
+        btn1P.className = 'py-2 rounded-lg bg-emerald-400 text-slate-950 font-display font-bold text-sm transition cursor-pointer';
+        btn2P.className = 'py-2 rounded-lg text-slate-300 hover:text-white font-display font-bold text-sm transition cursor-pointer';
+        panel2P.classList.add('hidden');
+        panel1P.classList.remove('hidden');
+      }
+    }
+
+    function setDifficulty(newDiff) {
+      if (!CPU_DIFFICULTIES[newDiff]) return;
+      state.difficulty = newDiff;
+      const info = CPU_DIFFICULTIES[newDiff];
+
+      document.getElementById('hudDifficultySelect').value = newDiff;
+
+      document.getElementById('selectedTierBadge').textContent = `${info.tier} (${info.expected})`;
+      document.getElementById('selectedTierBadge').className = `text-xs font-bold ${info.badgeColor}`;
+      document.getElementById('selectedDifficultyDesc').textContent = info.desc;
+
+      document.querySelectorAll('[data-diff-btn]').forEach((btn) => {
+        const isSelected = btn.getAttribute('data-diff-btn') === newDiff;
+        btn.className = isSelected
+          ? 'px-3 py-2 rounded-xl bg-amber-400/20 border-2 border-amber-400 text-left transition cursor-pointer shadow-md'
+          : 'px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-white/10 text-left transition cursor-pointer';
+      });
+    }
+
+    function initDifficultySelectorUI() {
+      const container = document.getElementById('difficultyButtons');
+      container.innerHTML = '';
+      Object.values(CPU_DIFFICULTIES).forEach((d) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-diff-btn', d.id);
+        btn.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="font-display font-bold text-sm text-white">${d.label}</span>
+            <span class="text-[11px] font-bold ${d.badgeColor}">${d.expected}</span>
+          </div>
+          <div class="text-[11px] text-slate-400 truncate">${d.tier.replace(/^Tier \d+:\s*/, '')}</div>
+        `;
+        btn.addEventListener('click', () => setDifficulty(d.id));
+        container.appendChild(btn);
+      });
+      setDifficulty(state.difficulty);
+    }
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function resizeCanvas() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      layout.width = rect.width;
+      layout.height = rect.height;
+
+      if (state.phase === 'GAME_OVER') {
+        const summaryW = Math.min(450, Math.max(330, Math.floor(layout.width * 0.35)));
+        const gapBetween = 34;
+        const maxGridH = layout.height - 52;
+        const maxGridW = layout.width - summaryW - gapBetween - 64;
+        const pitch = Math.max(40, Math.floor(Math.min(maxGridH, maxGridW) / GRID_SIZE));
+
+        layout.cellGap = Math.max(4, Math.floor(pitch * 0.08));
+        layout.cellSize = pitch - layout.cellGap;
+
+        layout.gridTotalW = GRID_SIZE * pitch - layout.cellGap;
+        layout.gridTotalH = GRID_SIZE * pitch - layout.cellGap;
+
+        const combinedW = layout.gridTotalW + gapBetween + summaryW;
+        layout.gridX = Math.floor((layout.width - combinedW) / 2);
+        layout.gridY = Math.floor((layout.height - layout.gridTotalH) / 2);
+
+        layout.summaryX = layout.gridX + layout.gridTotalW + gapBetween;
+        layout.summaryY = layout.gridY - 12;
+        layout.summaryW = summaryW;
+        layout.summaryH = layout.gridTotalH + 24;
+
+        positionScorePanel();
+      } else {
+        const maxGridH = layout.height - 52;
+        const maxGridW = layout.width - 280;
+        const pitch = Math.floor(Math.min(maxGridH, maxGridW) / GRID_SIZE);
+        layout.cellGap = Math.max(4, Math.floor(pitch * 0.08));
+        layout.cellSize = pitch - layout.cellGap;
+
+        layout.gridTotalW = GRID_SIZE * pitch - layout.cellGap;
+        layout.gridTotalH = GRID_SIZE * pitch - layout.cellGap;
+
+        layout.queueW = Math.max(140, Math.floor(layout.cellSize * 1.8));
+        layout.queueH = layout.gridTotalH;
+        const gapBetween = Math.max(36, Math.floor(layout.cellSize * 0.65));
+
+        const combinedW = layout.gridTotalW + gapBetween + layout.queueW;
+        layout.gridX = Math.floor((layout.width - combinedW) / 2);
+        layout.gridY = Math.floor((layout.height - layout.gridTotalH) / 2);
+
+        layout.queueX = layout.gridX + layout.gridTotalW + gapBetween;
+        layout.queueY = layout.gridY;
+      }
+    }
+
+    function updateHUD() {
+      document.getElementById('progressText').textContent = `${state.placedCount} / ${TOTAL_CELLS}`;
+
+      const cpuWrap = document.getElementById('hudCpuWrap');
+      const lanWrap = document.getElementById('hudLanWrap');
+      const targetLabel = document.getElementById('targetLabel');
+      const targetEl = document.getElementById('targetScoreText');
+
+      if (state.gameMode === '2P') {
+        cpuWrap.classList.add('hidden');
+        lanWrap.classList.remove('hidden');
+        document.getElementById('hudRoomLabel').textContent = `2P ROOM • ${state.net.roomCode}`;
+
+        targetLabel.textContent = 'P2';
+        if (state.net.disconnected) {
+          targetEl.textContent = 'Offline';
+          targetEl.className = 'font-display font-bold text-sm text-rose-400';
+        } else if (state.net.oppFinished) {
+          targetEl.textContent = `Done • ${state.net.oppScore} pts`;
+          targetEl.className = 'font-display font-bold text-sm text-emerald-300';
+        } else {
+          targetEl.textContent = `${state.net.oppPlaced}/49 • ${state.net.oppScore} pts`;
+          targetEl.className = 'font-display font-bold text-sm text-amber-300';
+        }
+      } else {
+        lanWrap.classList.add('hidden');
+        cpuWrap.classList.remove('hidden');
+        targetLabel.textContent = 'Goal';
+
+        if (state.targetScore === null) {
+          targetEl.textContent = 'CPU Sim...';
+          targetEl.className = 'font-display font-bold text-sm text-sky-300';
+        } else {
+          targetEl.textContent = `Beat ${state.targetScore} pts`;
+          targetEl.className = 'font-display font-bold text-sm text-amber-300';
+        }
+      }
+
+      const bar = document.getElementById('timerBar');
+      const txt = document.getElementById('timerText');
+
+      if (state.phase === 'CPU_SIM' || state.phase === 'CPU_SCORE_PAUSE') {
+        bar.style.width = '100%';
+        bar.className = 'h-full bg-indigo-400 transition-all duration-75';
+        txt.textContent = 'AUTO';
+        txt.className = 'font-display font-bold text-xs w-10 text-right text-indigo-300';
+        return;
+      }
+
+      if (state.phase === 'GAME_OVER') {
+        bar.style.width = '100%';
+        bar.className = 'h-full bg-amber-400 transition-all duration-75';
+        txt.textContent = 'DONE';
+        txt.className = 'font-display font-bold text-xs w-10 text-right text-amber-300';
+        return;
+      }
+
+      const pct = Math.max(0, Math.min(100, (state.timeLeft / TURN_TIME_LIMIT) * 100));
+      bar.style.width = `${pct}%`;
+      txt.textContent = `${Math.max(0, state.timeLeft).toFixed(1)}s`;
+
+      if (state.timeLeft <= 1.5) {
+        bar.className = 'h-full bg-rose-500 transition-all duration-75';
+        txt.className = 'font-display font-bold text-sm w-10 text-right text-rose-400';
+      } else if (state.timeLeft <= 3.0) {
+        bar.className = 'h-full bg-amber-400 transition-all duration-75';
+        txt.className = 'font-display font-bold text-sm w-10 text-right text-amber-300';
+      } else {
+        bar.className = 'h-full bg-emerald-400 transition-all duration-75';
+        txt.className = 'font-display font-bold text-sm w-10 text-right text-emerald-300';
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 11. CANVAS RENDERING (5 SCENIC BACKGROUNDS, 7x7 GRID, +1 ISLAND BADGES & QUEUE)
+     * ============================================================================
+     */
+    function drawBackground(timeSec) {
+      const w = layout.width;
+      const h = layout.height;
+
+      if (state.background === 'Space') {
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, '#090d24');
+        grad.addColorStop(0.5, '#17133b');
+        grad.addColorStop(1, '#261447');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        const neb = ctx.createRadialGradient(w * 0.2, h * 0.3, 20, w * 0.2, h * 0.3, 340);
+        neb.addColorStop(0, 'rgba(139, 92, 246, 0.22)');
+        neb.addColorStop(1, 'rgba(139, 92, 246, 0)');
+        ctx.fillStyle = neb;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.save();
+        ctx.translate(w * 0.87, h * 0.2);
+        ctx.fillStyle = '#f472b6';
+        ctx.beginPath();
+        ctx.arc(0, 0, 34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 62, 14, -0.35, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        for (const p of state.bgParticles) {
+          const alpha = 0.35 + 0.65 * Math.abs(Math.sin(timeSec * p.speed + p.phase));
+          ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.x * w, p.y * h, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (state.background === 'Ocean') {
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#0284c7');
+        grad.addColorStop(0.5, '#0369a1');
+        grad.addColorStop(1, '#082f49');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.08)';
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.moveTo(w * (0.15 + i * 0.22), 0);
+          ctx.lineTo(w * (0.25 + i * 0.22), 0);
+          ctx.lineTo(w * (0.38 + i * 0.2), h);
+          ctx.lineTo(w * (0.08 + i * 0.2), h);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.fillStyle = '#0c4a6e';
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 40) {
+          ctx.lineTo(x, h - 42 + Math.sin(x * 0.012 + timeSec) * 10);
+        }
+        ctx.lineTo(w, h);
+        ctx.fill();
+
+        for (const p of state.bgParticles) {
+          const by = ((p.y - timeSec * p.vy) % 1 + 1) % 1;
+          const bx = p.x * w + Math.sin(timeSec * 1.5 + p.wobble) * 12;
+          ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(bx, by * h, p.r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (state.background === 'Sky') {
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#0ea5e9');
+        grad.addColorStop(0.65, '#38bdf8');
+        grad.addColorStop(1, '#bae6fd');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.9)';
+        ctx.beginPath();
+        ctx.arc(w * 0.12, h * 0.16, 46, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+        for (const p of state.bgParticles) {
+          const cx = (((p.x + timeSec * p.vx) % 1.2) - 0.1) * w;
+          const cy = p.y * h;
+          const s = p.scale;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 26 * s, 0, Math.PI * 2);
+          ctx.arc(cx + 24 * s, cy - 8 * s, 30 * s, 0, Math.PI * 2);
+          ctx.arc(cx + 50 * s, cy, 24 * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (state.background === 'Mountains') {
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#1e3a8a');
+        grad.addColorStop(0.55, '#3b82f6');
+        grad.addColorStop(1, '#93c5fd');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = '#312e81';
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.lineTo(0, h * 0.58);
+        ctx.lineTo(w * 0.18, h * 0.34);
+        ctx.lineTo(w * 0.38, h * 0.62);
+        ctx.lineTo(w * 0.62, h * 0.28);
+        ctx.lineTo(w * 0.85, h * 0.56);
+        ctx.lineTo(w, h * 0.36);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.beginPath();
+        ctx.moveTo(w * 0.62, h * 0.28);
+        ctx.lineTo(w * 0.55, h * 0.38);
+        ctx.lineTo(w * 0.62, h * 0.36);
+        ctx.lineTo(w * 0.69, h * 0.38);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#1e1b4b';
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.lineTo(0, h * 0.72);
+        ctx.lineTo(w * 0.28, h * 0.52);
+        ctx.lineTo(w * 0.54, h * 0.76);
+        ctx.lineTo(w * 0.82, h * 0.48);
+        ctx.lineTo(w, h * 0.68);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+      } else if (state.background === 'Desert') {
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#ea580c');
+        grad.addColorStop(0.45, '#f59e0b');
+        grad.addColorStop(1, '#fde68a');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.fillStyle = 'rgba(254, 249, 195, 0.85)';
+        ctx.beginPath();
+        ctx.arc(w * 0.84, h * 0.24, 52, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#d97706';
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.lineTo(0, h * 0.66);
+        ctx.quadraticCurveTo(w * 0.35, h * 0.52, w * 0.7, h * 0.68);
+        ctx.quadraticCurveTo(w * 0.88, h * 0.74, w, h * 0.62);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#b45309';
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.lineTo(0, h * 0.78);
+        ctx.quadraticCurveTo(w * 0.45, h * 0.88, w, h * 0.7);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    function drawRoundedRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+    }
+
+    function drawTile(x, y, size, colorKey, options = {}) {
+      const palette = TILE_COLORS[colorKey];
+      if (!palette) return;
+
+      const {
+        scale = 1,
+        alpha = 1,
+        glow = false,
+        isHighlighted = false,
+        pulse = 0,
+        islandStatus = 0 // 0 = default/active play, 1 = scoring island (+1), -1 = blocked (0)
+      } = options;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const cx = x + size / 2;
+      const cy = y + size / 2;
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.translate(-size / 2, -size / 2);
+
+      const radius = Math.max(6, Math.floor(size * 0.18));
+
+      if (glow || isHighlighted) {
+        ctx.shadowColor = isHighlighted ? '#FDE047' : palette.light;
+        ctx.shadowBlur = isHighlighted ? 20 + pulse * 8 : 16;
+      }
+
+      drawRoundedRect(0, 0, size, size, radius);
+      ctx.fillStyle = palette.fill;
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+
+      drawRoundedRect(3, 3, size - 6, size * 0.42, Math.max(4, radius - 2));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.fill();
+
+      drawRoundedRect(0.5, 0.5, size - 1, size - 1, radius);
+      ctx.lineWidth = isHighlighted ? 4 : 2;
+      ctx.strokeStyle = isHighlighted ? '#FFFFFF' : palette.border;
+      ctx.stroke();
+
+      if (isHighlighted) {
+        drawRoundedRect(-3, -3, size + 6, size + 6, radius + 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(250, 204, 21, ${(0.65 + pulse * 0.35).toFixed(2)})`;
+        ctx.stroke();
+      }
+
+      if (islandStatus === 1) {
+        const badgeW = Math.max(24, Math.floor(size * 0.42));
+        const badgeH = Math.max(18, Math.floor(size * 0.3));
+        const bx = size - badgeW - 4;
+        const by = size - badgeH - 4;
+
+        drawRoundedRect(bx, by, badgeW, badgeH, 6);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fill();
+
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#34D399';
+        ctx.stroke();
+
+        ctx.fillStyle = '#6EE7B7';
+        ctx.font = `700 ${Math.max(11, Math.floor(badgeH * 0.68))}px Fredoka, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+1', bx + badgeW / 2, by + badgeH / 2 + 0.5);
+      }
+
+      ctx.restore();
+    }
+
+    function drawGridAndQueue(timeSec) {
+      const pitch = layout.cellSize + layout.cellGap;
+
+      // 1. Grid Backing Board
+      ctx.save();
+      drawRoundedRect(
+        layout.gridX - 12,
+        layout.gridY - 12,
+        layout.gridTotalW + 24,
+        layout.gridTotalH + 24,
+        18
+      );
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = state.phase === 'CPU_SIM'
+        ? 'rgba(129, 140, 248, 0.55)'
+        : 'rgba(255, 255, 255, 0.18)';
+      ctx.stroke();
+      ctx.restore();
+
+      const highlightSet = new Set(state.highlightedCells.map(pt => `${pt.r},${pt.c}`));
+      const hasHighlight = highlightSet.size > 0;
+      const highlightPulse = 0.5 + 0.5 * Math.sin(timeSec * 6);
+      const activeReport = state.phase === 'GAME_OVER'
+        ? state.scoreReport
+        : state.phase === 'CPU_SCORE_PAUSE'
+          ? state.cpuReport
+          : null;
+
+      // 2. Render 7x7 Cells
+      for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+          const cellX = layout.gridX + c * pitch;
+          const cellY = layout.gridY + r * pitch;
+          const tileColor = state.grid[r][c];
+          const isHovered = state.hoverCell && state.hoverCell.r === r && state.hoverCell.c === c;
+
+          drawRoundedRect(cellX, cellY, layout.cellSize, layout.cellSize, 10);
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.75)';
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+          ctx.stroke();
+
+          if (tileColor) {
+            const anim = state.popAnimations.find(a => a.r === r && a.c === c);
+            const scale = anim ? 0.65 + 0.35 * Math.sin((anim.progress * Math.PI) / 2) : 1;
+            const isCellHighlighted = highlightSet.has(`${r},${c}`);
+
+            let islandStatus = 0;
+            if (activeReport && activeReport.isIslandGrid) {
+              islandStatus = activeReport.isIslandGrid[r][c] ? 1 : -1;
+            }
+
+            let tileAlpha = 1;
+            if (hasHighlight) {
+              tileAlpha = isCellHighlighted ? 1 : 0.25;
+            } else if (islandStatus === -1) {
+              tileAlpha = 0.52;
+            }
+
+            drawTile(cellX, cellY, layout.cellSize, tileColor, {
+              scale: isCellHighlighted ? 1.03 : scale,
+              alpha: tileAlpha,
+              isHighlighted: isCellHighlighted,
+              pulse: highlightPulse,
+              islandStatus
+            });
+
+            if (isHovered && state.isDragging) {
+              drawRoundedRect(cellX, cellY, layout.cellSize, layout.cellSize, 10);
+              ctx.fillStyle = 'rgba(244, 63, 94, 0.45)';
+              ctx.fill();
+            }
+          } else if (isHovered && state.isDragging && state.dragColor) {
+            drawTile(cellX, cellY, layout.cellSize, state.dragColor, {
+              alpha: 0.55,
+              glow: true
+            });
+          }
+        }
+      }
+
+      // 3. Right-Side Queue Panel
+      if (state.phase !== 'GAME_OVER') {
+        ctx.save();
+        drawRoundedRect(layout.queueX, layout.queueY, layout.queueW, layout.queueH, 18);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = '700 16px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('TILE QUEUE', layout.queueX + layout.queueW / 2, layout.queueY + 28);
+
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '600 12px Outfit, sans-serif';
+        ctx.fillText(`${state.queue.length} remaining`, layout.queueX + layout.queueW / 2, layout.queueY + 46);
+
+        const topPadding = 64;
+        const bottomPadding = 34;
+        const usableH = layout.queueH - topPadding - bottomPadding;
+        const slotStep = Math.floor(usableH / VISIBLE_QUEUE_SLOTS);
+        const qTileSize = Math.min(Math.floor(layout.cellSize * 0.88), Math.floor(slotStep * 0.82));
+        const centerX = layout.queueX + (layout.queueW - qTileSize) / 2;
+
+        const visibleCount = Math.min(VISIBLE_QUEUE_SLOTS, state.queue.length);
+        for (let i = visibleCount - 1; i >= 0; i--) {
+          const slotIndexFromTop = VISIBLE_QUEUE_SLOTS - 1 - i;
+          const dropOffset = state.queueDropAnim * slotStep * 0.65;
+          const slotY = layout.queueY + topPadding + slotIndexFromTop * slotStep + (slotStep - qTileSize) / 2 - dropOffset;
+          const colorKey = state.queue[i];
+
+          if (i === 0) {
+            layout.bottomSlotRect = {
+              x: centerX - 10,
+              y: slotY - 10,
+              w: qTileSize + 20,
+              h: qTileSize + 20
+            };
+
+            if (state.phase === 'PLAYER_TURN') {
+              const pulse = 0.6 + 0.4 * Math.sin(timeSec * 5);
+              drawRoundedRect(centerX - 7, slotY - 7, qTileSize + 14, qTileSize + 14, 13);
+              ctx.strokeStyle = `rgba(250, 204, 21, ${pulse.toFixed(2)})`;
+              ctx.lineWidth = 3;
+              ctx.stroke();
+            }
+
+            if (!state.isDragging) {
+              drawTile(centerX, slotY, qTileSize, colorKey, { glow: state.phase === 'PLAYER_TURN' });
+            } else {
+              drawRoundedRect(centerX, slotY, qTileSize, qTileSize, 10);
+              ctx.fillStyle = 'rgba(255,255,255,0.06)';
+              ctx.fill();
+            }
+
+            const diffLabel = CPU_DIFFICULTIES[state.difficulty].label.toUpperCase();
+            ctx.fillStyle = state.phase === 'PLAYER_TURN' ? '#FDE047' : '#818CF8';
+            ctx.font = '700 11px Fredoka, sans-serif';
+            ctx.fillText(
+              state.phase === 'PLAYER_TURN' ? '▲ DRAG ME ▲' : `CPU: ${diffLabel}`,
+              layout.queueX + layout.queueW / 2,
+              layout.queueY + layout.queueH - 12
+            );
+          } else {
+            const upcomingScale = Math.max(0.76, 0.94 - i * 0.03);
+            drawTile(centerX, slotY, qTileSize, colorKey, {
+              scale: upcomingScale,
+              alpha: Math.max(0.45, 0.92 - i * 0.08)
+            });
+          }
+        }
+        ctx.restore();
+      }
+
+      // 4. Floating Toasts ("+1 ISLAND" / "BLOCKED")
+      for (const t of state.floatingToasts) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, t.alpha);
+        ctx.font = '700 14px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0F172A';
+        ctx.fillText(t.text, t.x + 1, t.y + 1);
+        ctx.fillStyle = t.color;
+        ctx.fillText(t.text, t.x, t.y);
+        ctx.restore();
+      }
+
+      // 5. Active Dragged Tile Following Cursor
+      if (state.isDragging && state.dragColor) {
+        const dragSize = Math.floor(layout.cellSize * 1.06);
+        drawTile(
+          state.pointerX - dragSize / 2,
+          state.pointerY - dragSize / 2,
+          dragSize,
+          state.dragColor,
+          { glow: true, scale: 1.04 }
+        );
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 12. MAIN ANIMATION LOOP
+     * ============================================================================
+     */
+    let lastTimestamp = performance.now();
+
+    function gameLoop(now) {
+      const dt = Math.min(0.1, (now - lastTimestamp) / 1000);
+      lastTimestamp = now;
+      const timeSec = now / 1000;
+
+      if (!state.isPaused) {
+        if (state.phase === 'CPU_SIM') {
+          state.simTimer += dt;
+          if (state.simTimer >= SIM_TILE_INTERVAL) {
+            state.simTimer = 0;
+            stepCpuSimulationTile();
+          }
+        } else if (state.phase === 'CPU_SCORE_PAUSE') {
+          state.cpuPauseTimer -= dt;
+          const pct = Math.max(0, Math.min(100, (state.cpuPauseTimer / CPU_RESULT_PAUSE_DURATION) * 100));
+          document.getElementById('cpuCardProgress').style.width = `${pct}%`;
+          if (state.cpuPauseTimer <= 0) {
+            beginPlayerTurn();
+          }
+        } else if (state.phase === 'PLAYER_TURN') {
+          state.timeLeft -= dt;
+          if (state.timeLeft <= 0) {
+            placeRandomlyOnTimeout();
+          }
+          updateHUD();
+        }
+      }
+
+      if (state.queueDropAnim > 0) {
+        state.queueDropAnim = Math.max(0, state.queueDropAnim - dt * 8);
+      }
+      for (let i = state.popAnimations.length - 1; i >= 0; i--) {
+        state.popAnimations[i].progress += dt * 6;
+        if (state.popAnimations[i].progress >= 1) {
+          state.popAnimations.splice(i, 1);
+        }
+      }
+      for (let i = state.floatingToasts.length - 1; i >= 0; i--) {
+        const t = state.floatingToasts[i];
+        t.y += t.vy * dt;
+        t.alpha -= dt * 0.9;
+        if (t.alpha <= 0) state.floatingToasts.splice(i, 1);
+      }
+
+      ctx.clearRect(0, 0, layout.width, layout.height);
+      drawBackground(timeSec);
+      drawGridAndQueue(timeSec);
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    /**
+     * ============================================================================
+     * 13. POINTER DRAG-AND-DROP & CHROMEBOOK INPUT GUARDRAILS
+     * ============================================================================
+     */
+    function getCanvasCoords(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top
+      };
+    }
+
+    function getGridCellAt(x, y) {
+      const pitch = layout.cellSize + layout.cellGap;
+      const relX = x - layout.gridX;
+      const relY = y - layout.gridY;
+      if (relX < 0 || relY < 0 || relX > layout.gridTotalW || relY > layout.gridTotalH) {
+        return null;
+      }
+      const c = Math.floor(relX / pitch);
+      const r = Math.floor(relY / pitch);
+      if (r >= 0 && r < GRID_SIZE && c >= 0 && c < GRID_SIZE) {
+        return { r, c };
+      }
+      return null;
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (state.phase !== 'PLAYER_TURN' || state.isPaused || state.queue.length === 0) return;
+      const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+      const slot = layout.bottomSlotRect;
+
+      if (x >= slot.x && x <= slot.x + slot.w && y >= slot.y && y <= slot.y + slot.h) {
+        state.isDragging = true;
+        state.dragColor = state.queue[0];
+        state.pointerX = x;
+        state.pointerY = y;
+        state.hoverCell = getGridCellAt(x, y);
+        playTone(380, 'sine', 0.06, 0.08);
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!state.isDragging) return;
+      const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+      state.pointerX = x;
+      state.pointerY = y;
+      state.hoverCell = getGridCellAt(x, y);
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (!state.isDragging) return;
+      const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+      const targetCell = getGridCellAt(x, y);
+
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+
+      if (targetCell && state.grid[targetCell.r][targetCell.c] === null) {
+        placeTileAt(targetCell.r, targetCell.c, false);
+      }
+    });
+
+    // Prevent Chromebook page scrolling on Arrow Keys / Spacebar
+    window.addEventListener('keydown', (e) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+        e.preventDefault();
+      }
+    });
+
+    // Flush drag state if Chromebook tab loses focus or cursor leaves window
+    function flushInputState() {
+      state.isDragging = false;
+      state.dragColor = null;
+      state.hoverCell = null;
+    }
+    window.addEventListener('blur', flushInputState);
+    document.addEventListener('mouseleave', flushInputState);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushInputState();
+    });
+
+    /**
+     * ============================================================================
+     * 14. UI BUTTON & LOBBY WIRING
+     * ============================================================================
+     */
+    document.getElementById('tabMode1P').addEventListener('click', () => switchLobbyTab('1P'));
+    document.getElementById('tabMode2P').addEventListener('click', () => switchLobbyTab('2P'));
+
+    document.getElementById('btnHostLan').addEventListener('click', hostLanMatch);
+    document.getElementById('btnJoinLan').addEventListener('click', joinLanMatch);
+    document.getElementById('inputJoinCode').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') joinLanMatch();
+    });
+
+    document.getElementById('btnModeLobby').addEventListener('click', () => {
+      flushInputState();
+      destroyNetSession();
+      state.gameMode = '1P';
+      state.phase = 'IDLE';
+      document.getElementById('scorePanel').classList.add('hidden');
+      document.getElementById('cpuBanner').classList.add('hidden');
+      document.getElementById('cpuResultCard').classList.add('hidden');
+      setLanStatus('Ready — Host a room on one device and join from another.', 'neutral');
+      document.getElementById('startModal').classList.remove('hidden');
+      updateHUD();
+    });
+
+    document.getElementById('hudDifficultySelect').addEventListener('change', (e) => {
+      setDifficulty(e.target.value);
+      if (state.phase !== 'IDLE' && state.gameMode === '1P') {
+        startNewGame(true);
+      }
+    });
+
+    document.getElementById('btnStartGame').addEventListener('click', () => {
+      destroyNetSession();
+      state.gameMode = '1P';
+      document.getElementById('startModal').classList.add('hidden');
+      startNewGame(true);
+    });
+
+    document.getElementById('btnNewGame').addEventListener('click', () => {
+      document.getElementById('startModal').classList.add('hidden');
+      startNewGame(true);
+    });
+
+    document.getElementById('btnSkipSim').addEventListener('click', () => {
+      skipCpuSimulation();
+    });
+
+    document.getElementById('btnStartPlayerTurn').addEventListener('click', () => {
+      if (state.phase === 'CPU_SCORE_PAUSE') {
+        beginPlayerTurn();
+      }
+    });
+
+    document.getElementById('btnPlayAgain').addEventListener('click', () => {
+      startNewGame(true);
+    });
+
+    document.getElementById('btnClearHighlight').addEventListener('click', () => {
+      state.pinnedGroupIdx = null;
+      syncPinnedGroupStyles();
+    });
+
+    document.getElementById('btnRules').addEventListener('click', () => {
+      state.isPaused = true;
+      flushInputState();
+      document.getElementById('rulesModal').classList.remove('hidden');
+    });
+
+    function closeRules() {
+      document.getElementById('rulesModal').classList.add('hidden');
+      state.isPaused = false;
+    }
+    document.getElementById('btnCloseRules').addEventListener('click', closeRules);
+    document.getElementById('btnResumeFromRules').addEventListener('click', closeRules);
+
+    document.getElementById('btnSound').addEventListener('click', (e) => {
+      soundEnabled = !soundEnabled;
+      e.target.textContent = soundEnabled ? 'SFX: ON' : 'SFX: OFF';
+    });
+
+    window.addEventListener('resize', resizeCanvas);
+
+    // Boot up
+    initDifficultySelectorUI();
+    resizeCanvas();
+    startNewGame(false);
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
