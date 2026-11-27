@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Color Matrix — 7x7 Grid Strategy</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet" />
@@ -68,10 +68,10 @@
         </select>
       </div>
 
-      <!-- 2P LAN Room Pill -->
+      <!-- 2P Room Pill -->
       <div id="hudLanWrap" class="hidden flex items-center gap-2 bg-teal-950/90 border border-teal-400/40 px-3 py-1.5 rounded-xl">
         <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-        <span id="hudRoomLabel" class="font-display font-bold text-xs text-teal-200 tracking-wider">2P LAN • ----</span>
+        <span id="hudRoomLabel" class="font-display font-bold text-xs text-teal-200 tracking-wider">2P ROOM • ----</span>
       </div>
 
       <!-- Target Score (1P) OR Live Opponent Progress (2P) -->
@@ -179,7 +179,7 @@
     </aside>
   </main>
 
-  <!-- START / LOBBY MODAL (1P VS CPU OR 2P LAN RACE) -->
+  <!-- START / LOBBY MODAL (1P VS CPU OR 2P RACE) -->
   <div id="startModal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-md flex items-center justify-center z-30 p-4">
     <div class="bg-slate-900 border-2 border-white/15 rounded-2xl max-w-2xl w-full p-6 shadow-2xl animate-pop text-center">
       <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-bold uppercase tracking-wider mb-2">
@@ -193,7 +193,7 @@
           1 Player vs. CPU
         </button>
         <button id="tabMode2P" type="button" class="py-2 rounded-lg text-slate-300 hover:text-white font-display font-bold text-sm transition cursor-pointer">
-          2 Players (LAN Race)
+          2 Players (Room Code Race)
         </button>
       </div>
 
@@ -221,7 +221,7 @@
         </button>
       </div>
 
-      <!-- PANEL B: 2-PLAYER LAN RACE (PEERJS) -->
+      <!-- PANEL B: 2-PLAYER RACE (SECURE WEBSOCKET RELAY) -->
       <div id="panelMode2P" class="hidden">
         <p class="text-slate-300 text-xs leading-relaxed mb-4 max-w-xl mx-auto">
           Both players receive the <strong class="text-emerald-300">exact same 49-tile queue</strong> and race simultaneously on their own 7×7 boards with a <strong class="text-rose-300">5-second</strong> shot clock. Highest combo score wins!
@@ -233,7 +233,7 @@
             <div>
               <div class="text-xs uppercase tracking-wider font-bold text-amber-300 mb-1">1. Host a Match</div>
               <p class="text-xs text-slate-400 mb-3">
-                Generate a 4-character room code for Player 2 to join on your LAN.
+                Generate a 4-character room code for Player 2 to join.
               </p>
               <div id="hostCodeBox" class="hidden mb-3 p-2.5 rounded-xl bg-slate-900 border border-amber-400/40 text-center">
                 <div class="text-[11px] uppercase tracking-widest text-slate-400">Room Code</div>
@@ -367,7 +367,13 @@
     const CPU_RESULT_PAUSE_DURATION = 2.4; // Seconds to display CPU score before player turn starts
     const VISIBLE_QUEUE_SLOTS = 7; // Number of upcoming tiles visible in the right queue
     const MAX_FORMATIONS_PER_CELL = 4; // Any single square can score in up to 4 formations
-    const PEER_PREFIX = 'cm7x7-lan-';
+
+    // Secure WebSocket (WSS) MQTT Brokers with automatic failover (Port 8084 / 8884 TLS)
+    const WSS_BROKERS = [
+      { name: 'EMQX WSS', url: 'wss://broker.emqx.io:8084/mqtt' },
+      { name: 'HiveMQ WSS', url: 'wss://broker.hivemq.com:8884/mqtt' }
+    ];
+    const TOPIC_ROOT = 'cm7x7-race/rooms';
 
     const TILE_COLORS = {
       red:    { name: 'Red',    fill: '#EF4444', light: '#FCA5A5', dark: '#991B1B', border: '#FEE2E2' },
@@ -471,7 +477,7 @@
 
     /**
      * ============================================================================
-     * 3. GAME & 2P LAN NETWORK STATE
+     * 3. GAME & 2P WEBSOCKET NETWORK STATE
      * ============================================================================
      */
     const state = {
@@ -492,12 +498,15 @@
       cpuReport: null,
       isPaused: false,
 
-      // 2P PeerJS LAN State
+      // 2P MQTT-over-WSS State
       net: {
-        peer: null,
-        conn: null,
+        client: null,
+        sessionToken: 0,
+        helloInterval: null,
         isHost: false,
         roomCode: '',
+        inTopic: '',
+        outTopic: '',
         connected: false,
         oppPlaced: 0,
         oppScore: 0,
@@ -545,7 +554,7 @@
 
     /**
      * ============================================================================
-     * 4. PEERJS 2-PLAYER LAN NETWORKING (OPTION A — MODE 1 SIMULTANEOUS RACE)
+     * 4. SECURE WEBSOCKET (WSS) 2-PLAYER NETWORKING (NO WEBRTC / NO LAN TWEAKS)
      * ============================================================================
      */
     function generateRoomCode() {
@@ -571,18 +580,36 @@
       }
     }
 
-    function destroyPeerSession() {
-      if (state.net.conn) {
-        try { state.net.conn.close(); } catch (e) {}
+    function stopHelloRetry() {
+      if (state.net.helloInterval) {
+        clearInterval(state.net.helloInterval);
+        state.net.helloInterval = null;
       }
-      if (state.net.peer) {
-        try { state.net.peer.destroy(); } catch (e) {}
+    }
+
+    function destroyNetSession() {
+      stopHelloRetry();
+      state.net.sessionToken++;
+      if (state.net.client) {
+        try {
+          if (state.net.connected && state.net.outTopic) {
+            state.net.client.publish(
+              state.net.outTopic,
+              JSON.stringify({ type: 'DISCONNECTED' }),
+              { qos: 0 }
+            );
+          }
+          state.net.client.end(true);
+        } catch (e) {}
       }
       state.net = {
-        peer: null,
-        conn: null,
+        client: null,
+        sessionToken: state.net.sessionToken,
+        helloInterval: null,
         isHost: false,
         roomCode: '',
+        inTopic: '',
+        outTopic: '',
         connected: false,
         oppPlaced: 0,
         oppScore: 0,
@@ -593,140 +620,190 @@
       document.getElementById('hostCodeBox').classList.add('hidden');
     }
 
-    function sendNetMessage(payload) {
-      if (state.net.conn && state.net.connected) {
+    function sendNetMessage(payload, qos = 1) {
+      if (state.net.client && state.net.client.connected && state.net.outTopic) {
         try {
-          state.net.conn.send(payload);
+          state.net.client.publish(state.net.outTopic, JSON.stringify(payload), { qos });
         } catch (e) {
-          // Ignore transient send errors
+          // Ignore transient publish errors
         }
       }
     }
 
-    function setupDataConnection(conn) {
-      state.net.conn = conn;
+    function handleIncomingNetMessage(msg) {
+      if (!msg || typeof msg !== 'object') return;
 
-      conn.on('open', () => {
+      if (msg.type === 'HELLO' && state.net.isHost) {
+        if (!state.net.connected) {
+          state.net.connected = true;
+          state.net.disconnected = false;
+          state.gameMode = '2P';
+          setLanStatus('Player 2 connected! Launching match...', 'success');
+          launchTwoPlayerMatchAsHost();
+        }
+      } else if (msg.type === 'START_MATCH' && !state.net.isHost) {
+        stopHelloRetry();
         state.net.connected = true;
         state.net.disconnected = false;
         state.gameMode = '2P';
-        setLanStatus('Connected! Launching 2-Player LAN Race...', 'success');
-
-        if (state.net.isHost) {
-          launchTwoPlayerMatchAsHost();
+        setLanStatus('Connected! Launching match...', 'success');
+        startTwoPlayerRound(msg.masterQueue, msg.background);
+      } else if (msg.type === 'PROGRESS') {
+        state.net.oppPlaced = msg.placedCount;
+        state.net.oppScore = msg.liveScore;
+        updateHUD();
+      } else if (msg.type === 'FINISHED') {
+        state.net.oppPlaced = TOTAL_CELLS;
+        state.net.oppScore = msg.totalScore;
+        state.net.oppFinished = true;
+        updateHUD();
+        if (state.phase === 'GAME_OVER' && state.scoreReport) {
+          renderScorePanel(state.scoreReport);
         }
-      });
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-
-        if (msg.type === 'START_MATCH') {
-          startTwoPlayerRound(msg.masterQueue, msg.background);
-        } else if (msg.type === 'PROGRESS') {
-          state.net.oppPlaced = msg.placedCount;
-          state.net.oppScore = msg.liveScore;
-          updateHUD();
-        } else if (msg.type === 'FINISHED') {
-          state.net.oppPlaced = TOTAL_CELLS;
-          state.net.oppScore = msg.totalScore;
-          state.net.oppFinished = true;
-          updateHUD();
-          if (state.phase === 'GAME_OVER' && state.scoreReport) {
-            renderScorePanel(state.scoreReport);
-          }
-        } else if (msg.type === 'REMATCH_REQUEST') {
-          if (state.net.isHost) {
-            launchTwoPlayerMatchAsHost();
-          }
-        }
-      });
-
-      conn.on('close', () => {
+      } else if (msg.type === 'REMATCH_REQUEST' && state.net.isHost) {
+        launchTwoPlayerMatchAsHost();
+      } else if (msg.type === 'DISCONNECTED') {
         state.net.connected = false;
         state.net.disconnected = true;
         updateHUD();
         if (state.phase === 'GAME_OVER' && state.scoreReport) {
           renderScorePanel(state.scoreReport);
         } else if (state.gameMode === '2P' && state.phase === 'PLAYER_TURN') {
-          document.getElementById('cpuBannerText').textContent = 'Opponent disconnected from LAN match.';
+          document.getElementById('cpuBannerText').textContent = 'Opponent left the 2-player match.';
           document.getElementById('btnSkipSim').classList.add('hidden');
           document.getElementById('cpuBanner').classList.remove('hidden');
+        }
+      }
+    }
+
+    function connectToWssBroker(roomCode, isHost, brokerIndex = 0) {
+      if (typeof mqtt === 'undefined') {
+        setLanStatus('WebSocket library failed to load. Check internet/CDN access.', 'error');
+        return;
+      }
+
+      if (brokerIndex >= WSS_BROKERS.length) {
+        setLanStatus('Could not reach WebSocket relay servers. Check internet access.', 'error');
+        return;
+      }
+
+      const token = state.net.sessionToken;
+      const broker = WSS_BROKERS[brokerIndex];
+      const inTopic = `${TOPIC_ROOT}/${roomCode}/${isHost ? 'to-host' : 'to-guest'}`;
+      const outTopic = `${TOPIC_ROOT}/${roomCode}/${isHost ? 'to-guest' : 'to-host'}`;
+
+      state.net.isHost = isHost;
+      state.net.roomCode = roomCode;
+      state.net.inTopic = inTopic;
+      state.net.outTopic = outTopic;
+
+      const clientId = `cm7x7_${roomCode}_${isHost ? 'h' : 'g'}_${Math.random().toString(16).slice(2, 8)}`;
+      let opened = false;
+
+      const client = mqtt.connect(broker.url, {
+        clientId,
+        clean: true,
+        connectTimeout: 5000,
+        reconnectPeriod: 2000,
+        will: {
+          topic: outTopic,
+          payload: JSON.stringify({ type: 'DISCONNECTED' }),
+          qos: 0,
+          retain: false
+        }
+      });
+
+      state.net.client = client;
+
+      const fallbackTimer = setTimeout(() => {
+        if (!opened && state.net.sessionToken === token) {
+          try { client.end(true); } catch (e) {}
+          setLanStatus(`Switching to backup relay (${WSS_BROKERS[brokerIndex + 1]?.name || 'next'})...`, 'waiting');
+          connectToWssBroker(roomCode, isHost, brokerIndex + 1);
+        }
+      }, 5200);
+
+      client.on('connect', () => {
+        if (state.net.sessionToken !== token) {
+          client.end(true);
+          return;
+        }
+        opened = true;
+        clearTimeout(fallbackTimer);
+
+        client.subscribe(inTopic, { qos: 1 }, (err) => {
+          if (err) {
+            setLanStatus(`Room subscription error: ${err.message}`, 'error');
+            return;
+          }
+
+          if (isHost) {
+            document.getElementById('hostRoomCodeDisplay').textContent = roomCode;
+            document.getElementById('hostCodeBox').classList.remove('hidden');
+            setLanStatus(`Room ${roomCode} live via ${broker.name}! Waiting for Player 2...`, 'waiting');
+          } else {
+            setLanStatus(`Joined relay (${broker.name}) — contacting Room ${roomCode}...`, 'waiting');
+            sendNetMessage({ type: 'HELLO' }, 1);
+            stopHelloRetry();
+            let attempts = 0;
+            state.net.helloInterval = setInterval(() => {
+              attempts++;
+              if (state.net.connected || state.net.sessionToken !== token) {
+                stopHelloRetry();
+                return;
+              }
+              if (attempts >= 12) {
+                stopHelloRetry();
+                setLanStatus(`No host responded for Room "${roomCode}". Verify the 4-character code.`, 'error');
+                return;
+              }
+              sendNetMessage({ type: 'HELLO' }, 1);
+            }, 1500);
+          }
+        });
+      });
+
+      client.on('message', (topic, payloadBuffer) => {
+        if (state.net.sessionToken !== token || topic !== inTopic) return;
+        try {
+          const parsed = JSON.parse(payloadBuffer.toString());
+          handleIncomingNetMessage(parsed);
+        } catch (e) {
+          // Ignore malformed payloads
+        }
+      });
+
+      client.on('error', () => {
+        if (!opened && state.net.sessionToken === token) {
+          clearTimeout(fallbackTimer);
+          try { client.end(true); } catch (e) {}
+          connectToWssBroker(roomCode, isHost, brokerIndex + 1);
         }
       });
     }
 
     function hostLanMatch() {
-      if (typeof Peer === 'undefined') {
-        setLanStatus('PeerJS library failed to load. Check internet/CDN access.', 'error');
-        return;
-      }
-
-      destroyPeerSession();
+      destroyNetSession();
       const code = generateRoomCode();
-      state.net.isHost = true;
-      state.net.roomCode = code;
-
       setLanStatus(`Creating Room ${code}...`, 'waiting');
-      const peer = new Peer(`${PEER_PREFIX}${code}`, { debug: 1 });
-      state.net.peer = peer;
-
-      peer.on('open', () => {
-        document.getElementById('hostRoomCodeDisplay').textContent = code;
-        document.getElementById('hostCodeBox').classList.remove('hidden');
-        setLanStatus(`Room ${code} ready! Waiting for Player 2 to join...`, 'waiting');
-      });
-
-      peer.on('connection', (conn) => {
-        setupDataConnection(conn);
-      });
-
-      peer.on('error', (err) => {
-        if (err.type === 'unavailable-id') {
-          hostLanMatch();
-        } else {
-          setLanStatus(`Connection error: ${err.type || err.message}`, 'error');
-        }
-      });
+      connectToWssBroker(code, true, 0);
     }
 
     function joinLanMatch() {
-      if (typeof Peer === 'undefined') {
-        setLanStatus('PeerJS library failed to load. Check internet/CDN access.', 'error');
-        return;
-      }
-
       const rawCode = document.getElementById('inputJoinCode').value.trim().toUpperCase();
       if (rawCode.length !== 4) {
         setLanStatus('Please enter the 4-character Room Code from Player 1.', 'error');
         return;
       }
-
-      destroyPeerSession();
-      state.net.isHost = false;
-      state.net.roomCode = rawCode;
-
+      destroyNetSession();
       setLanStatus(`Connecting to Room ${rawCode}...`, 'waiting');
-      const peer = new Peer({ debug: 1 });
-      state.net.peer = peer;
-
-      peer.on('open', () => {
-        const conn = peer.connect(`${PEER_PREFIX}${rawCode}`, { reliable: true });
-        setupDataConnection(conn);
-      });
-
-      peer.on('error', (err) => {
-        if (err.type === 'peer-unavailable') {
-          setLanStatus(`Room "${rawCode}" not found. Double-check the 4-character code.`, 'error');
-        } else {
-          setLanStatus(`Connection error: ${err.type || err.message}`, 'error');
-        }
-      });
+      connectToWssBroker(rawCode, false, 0);
     }
 
     function launchTwoPlayerMatchAsHost() {
       const queue = createRandomQueue();
       const bg = BACKGROUNDS[Math.floor(Math.random() * BACKGROUNDS.length)];
-      sendNetMessage({ type: 'START_MATCH', masterQueue: queue, background: bg });
+      sendNetMessage({ type: 'START_MATCH', masterQueue: queue, background: bg }, 1);
       startTwoPlayerRound(queue, bg);
     }
 
@@ -1343,7 +1420,7 @@
         if (state.net.isHost) {
           launchTwoPlayerMatchAsHost();
         } else {
-          sendNetMessage({ type: 'REMATCH_REQUEST' });
+          sendNetMessage({ type: 'REMATCH_REQUEST' }, 1);
           document.getElementById('cpuBannerText').textContent = 'Requesting new round from Host...';
           document.getElementById('btnSkipSim').classList.add('hidden');
           document.getElementById('cpuBanner').classList.remove('hidden');
@@ -1510,7 +1587,7 @@
           type: 'PROGRESS',
           placedCount: state.placedCount,
           liveScore: fastEvaluateScore(state.grid)
-        });
+        }, 0);
       }
 
       updateHUD();
@@ -1550,7 +1627,7 @@
         sendNetMessage({
           type: 'FINISHED',
           totalScore: report.totalScore
-        });
+        }, 1);
       }
 
       const compareScore = state.gameMode === '2P' ? state.net.oppScore : (state.targetScore ?? 0);
@@ -1615,7 +1692,7 @@
             'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-sky-400/20 text-sky-300 border border-sky-400/40 mb-1.5';
           compText.textContent = `Opponent: ${state.net.oppPlaced} / ${TOTAL_CELLS} tiles (${oppScore} pts so far)`;
         } else if (state.net.disconnected && !state.net.oppFinished) {
-          badge.textContent = 'Opponent Disconnected';
+          badge.textContent = 'Opponent Left Match';
           badge.className =
             'inline-block px-3 py-0.5 rounded-full text-[11px] uppercase tracking-widest font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 mb-1.5';
           compText.textContent = `Last Opponent Score: ${oppScore} pts (${state.net.oppPlaced}/49)`;
@@ -1846,7 +1923,7 @@
       if (state.gameMode === '2P') {
         cpuWrap.classList.add('hidden');
         lanWrap.classList.remove('hidden');
-        document.getElementById('hudRoomLabel').textContent = `2P LAN • ${state.net.roomCode}`;
+        document.getElementById('hudRoomLabel').textContent = `2P ROOM • ${state.net.roomCode}`;
 
         targetLabel.textContent = 'P2';
         if (state.net.disconnected) {
@@ -2502,7 +2579,7 @@
 
     document.getElementById('btnModeLobby').addEventListener('click', () => {
       flushInputState();
-      destroyPeerSession();
+      destroyNetSession();
       state.gameMode = '1P';
       state.phase = 'IDLE';
       document.getElementById('scorePanel').classList.add('hidden');
@@ -2521,7 +2598,7 @@
     });
 
     document.getElementById('btnStartGame').addEventListener('click', () => {
-      destroyPeerSession();
+      destroyNetSession();
       state.gameMode = '1P';
       document.getElementById('startModal').classList.add('hidden');
       startNewGame(true);
